@@ -1,4 +1,5 @@
 #include "wallpaper_mod.h"
+#include "mf_init.h"
 #include <d3d10.h>
 #include <shlwapi.h>
 #include <oleauto.h>
@@ -114,6 +115,8 @@ bool WallpaperMod::EnsureHostWindow() {
 
 bool WallpaperMod::InitEngine() {
     if (m_engine) return true;
+    if (!EnsureMFStarted()) return false;
+
     UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL fl{};
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
@@ -153,6 +156,7 @@ bool WallpaperMod::SetVideo(const std::wstring& videoPath) {
     }
     m_videoPath = videoPath;
     m_manualPause = false;
+    m_autoPaused = false;
     if (!EnsureHostWindow() || !InitEngine()) return false;
 
     wchar_t urlBuf[MAX_PATH * 4]{};
@@ -169,6 +173,8 @@ bool WallpaperMod::SetVideo(const std::wstring& videoPath) {
 
 void WallpaperMod::Clear() {
     m_videoPath.clear();
+    m_manualPause = false;
+    m_autoPaused = false;
     if (m_engine) {
         m_engine->Shutdown();
         m_engine.Reset();
@@ -252,6 +258,14 @@ void WallpaperMod::Shutdown() {
 LRESULT CALLBACK WallpaperMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!g_wp) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_DISPLAYCHANGE:
+        if (g_wp->m_hwnd) {
+            SetWindowPos(g_wp->m_hwnd, nullptr, 0, 0,
+                GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
+                SWP_NOZORDER | SWP_NOACTIVATE);
+            g_wp->UpdateVideoBounds();
+        }
+        return 0;
     case WM_SIZE:
         g_wp->UpdateVideoBounds();
         return 0;

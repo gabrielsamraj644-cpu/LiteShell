@@ -23,19 +23,23 @@ target_compile_definitions(LiteShell PRIVATE
 
 if(MSVC)
     target_compile_options(LiteShell PRIVATE /W3 /permissive- /EHsc /O2 /bigobj /utf-8)
+    target_link_options(LiteShell PRIVATE
+        /DELAYLOAD:d3d11.dll
+        /DELAYLOAD:mfplat.dll
+        /DELAYLOAD:winhttp.dll
+    )
 endif()
 
 target_link_libraries(LiteShell PRIVATE
     user32
     gdi32
+    advapi32
     dwmapi
     d2d1
     dwrite
     d3d11
-    dxgi
     mfplat
     mfuuid
-    mf
     windowscodecs
     winhttp
     windowsapp
@@ -46,4 +50,5 @@ target_link_libraries(LiteShell PRIVATE
     comdlg32
     uxtheme
     psapi
+    delayimp
 )

@@ -2,18 +2,26 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace {
 constexpr UINT WM_APP_WAKE  = WM_APP + 20;
 constexpr UINT WM_APP_CLICK = WM_APP + 21;
 constexpr UINT_PTR TIMER_ID = 1;
-constexpr int MAX_SURF_DIM  = 640;
+constexpr int MAX_SURF_DIM  = 768;
 
 CursorFxMod* g_fx = nullptr;
 HWND g_fxHwnd = nullptr;
 std::atomic<bool> g_fxEnabled{ false };
 std::atomic<bool> g_wakeGuard{ false };
 } // namespace
+
+void CursorFxMod::UpdateDpi() {
+    UINT dpi = m_hwnd ? GetDpiForWindow(m_hwnd) : GetDpiForSystem();
+    if (dpi == 0) dpi = 96;
+    m_scale = static_cast<float>(dpi) / 96.0f;
+}
 
 bool CursorFxMod::Start(HINSTANCE inst, bool enabled, int blurStrength, int animStyle, bool potatoMode) {
     g_fx = this;
@@ -22,10 +30,15 @@ bool CursorFxMod::Start(HINSTANCE inst, bool enabled, int blurStrength, int anim
     m_animStyle = std::clamp(animStyle, 0, 2);
     m_potatoMode = potatoMode;
     g_fxEnabled.store(enabled, std::memory_order_relaxed);
+    g_wakeGuard.store(false, std::memory_order_relaxed);
 
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) {
         return false;
     }
+    D2D1_STROKE_STYLE_PROPERTIES ssp = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+    m_d2dFactory->CreateStrokeStyle(&ssp, nullptr, 0, m_roundStroke.GetAddressOf());
+
     D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -33,7 +46,8 @@ bool CursorFxMod::Start(HINSTANCE inst, bool enabled, int blurStrength, int anim
         return false;
     }
     m_rt->CreateSolidColorBrush(D2D1::ColorF(0.42f, 0.78f, 1.0f, 1.0f), m_rippleBrush.GetAddressOf());
-    m_rt->CreateSolidColorBrush(D2D1::ColorF(0.60f, 0.86f, 1.0f, 0.55f), m_haloBrush.GetAddressOf());
+    m_rt->CreateSolidColorBrush(D2D1::ColorF(0.62f, 0.88f, 1.0f, 0.65f), m_haloBrush.GetAddressOf());
+    m_rt->CreateSolidColorBrush(D2D1::ColorF(0.75f, 0.90f, 1.0f, 1.0f), m_trailBrush.GetAddressOf());
     m_rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), m_fallbackBrush.GetAddressOf());
 
     WNDCLASSEXW wc{ sizeof(wc) };
@@ -47,6 +61,7 @@ bool CursorFxMod::Start(HINSTANCE inst, bool enabled, int blurStrength, int anim
         wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
     g_fxHwnd = m_hwnd;
     if (!m_hwnd) return false;
+    UpdateDpi();
 
     m_memDC = CreateCompatibleDC(nullptr);
     EnsureSurface(256, 256);
@@ -65,7 +80,10 @@ void CursorFxMod::SetEnabled(bool enabled) {
             KillTimer(m_hwnd, TIMER_ID);
             m_timerActive = false;
         }
-        ShowWindow(m_hwnd, SW_HIDE);
+        if (m_visible && m_hwnd) {
+            ShowWindow(m_hwnd, SW_HIDE);
+            m_visible = false;
+        }
     }
 }
 
@@ -102,6 +120,8 @@ void CursorFxMod::Shutdown() {
     m_memDC = nullptr;
     m_oldBmp = nullptr;
     m_cursorBmp.Reset();
+    m_roundStroke.Reset();
+    m_trailBrush.Reset();
     m_rippleBrush.Reset();
     m_haloBrush.Reset();
     m_fallbackBrush.Reset();
@@ -121,7 +141,9 @@ LRESULT CALLBACK CursorFxMod::MouseHookProc(int nCode, WPARAM wParam, LPARAM lPa
         } else if (wParam == WM_MOUSEMOVE) {
             bool expected = false;
             if (g_wakeGuard.compare_exchange_strong(expected, true, std::memory_order_relaxed)) {
-                PostMessageW(g_fxHwnd, WM_APP_WAKE, 0, 0);
+                if (!PostMessageW(g_fxHwnd, WM_APP_WAKE, 0, 0)) {
+                    g_wakeGuard.store(false, std::memory_order_relaxed);
+                }
             }
         }
     }
@@ -145,6 +167,9 @@ LRESULT CALLBACK CursorFxMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_fx->m_ripples.size() > 6) g_fx->m_ripples.pop_front();
             g_fx->WakeTimer();
         }
+        return 0;
+    case WM_DPICHANGED:
+        g_fx->UpdateDpi();
         return 0;
     case WM_TIMER:
         if (wp == TIMER_ID) g_fx->OnTick();
@@ -207,10 +232,11 @@ void CursorFxMod::EnsureCursorBitmap(HCURSOR hCur) {
     int ch = std::clamp(static_cast<int>(bm.bmHeight > 0 ? bm.bmHeight : 32), 16, 64);
     m_curW = cw;
     m_curH = ch;
-
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
     if (ii.hbmMask) DeleteObject(ii.hbmMask);
 
+    // Double-render onto pure black and pure white DIBs to extract exact alpha + RGB
+    // for every cursor format (classic GDI, 32-bit ARGB shadow, and XOR I-beams).
     HDC dc = CreateCompatibleDC(nullptr);
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -220,30 +246,51 @@ void CursorFxMod::EnsureCursorBitmap(HCURSOR hCur) {
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    void* px = nullptr;
-    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &px, nullptr, 0);
-    if (dib && px) {
-        HBITMAP old = static_cast<HBITMAP>(SelectObject(dc, dib));
+    void* pxB = nullptr;
+    void* pxW = nullptr;
+    HBITMAP dibB = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &pxB, nullptr, 0);
+    HBITMAP dibW = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &pxW, nullptr, 0);
+    if (dibB && dibW && pxB && pxW) {
+        const size_t bytes = static_cast<size_t>(cw) * ch * 4;
+        HBITMAP old = static_cast<HBITMAP>(SelectObject(dc, dibB));
+        std::memset(pxB, 0x00, bytes);
         DrawIconEx(dc, 0, 0, hCur, cw, ch, 0, nullptr, DI_NORMAL);
-        auto* bytes = static_cast<BYTE*>(px);
-        bool hasAlpha = false;
+
+        SelectObject(dc, dibW);
+        std::memset(pxW, 0xFF, bytes);
+        DrawIconEx(dc, 0, 0, hCur, cw, ch, 0, nullptr, DI_NORMAL);
+
+        auto* b = static_cast<BYTE*>(pxB);
+        auto* w = static_cast<BYTE*>(pxW);
+        std::vector<BYTE> out(bytes, 0);
+
         for (int i = 0; i < cw * ch; ++i) {
-            if (bytes[i * 4 + 3] != 0) { hasAlpha = true; break; }
-        }
-        if (hasAlpha) {
-            for (int i = 0; i < cw * ch; ++i) {
-                BYTE a = bytes[i * 4 + 3];
-                bytes[i * 4 + 0] = static_cast<BYTE>((bytes[i * 4 + 0] * a) / 255);
-                bytes[i * 4 + 1] = static_cast<BYTE>((bytes[i * 4 + 1] * a) / 255);
-                bytes[i * 4 + 2] = static_cast<BYTE>((bytes[i * 4 + 2] * a) / 255);
+            int idx = i * 4;
+            int dB = static_cast<int>(w[idx + 0]) - static_cast<int>(b[idx + 0]);
+            int dG = static_cast<int>(w[idx + 1]) - static_cast<int>(b[idx + 1]);
+            int dR = static_cast<int>(w[idx + 2]) - static_cast<int>(b[idx + 2]);
+            if (dB < -12 || dG < -12 || dR < -12) {
+                // XOR-inverted pixel (e.g. text I-beam)
+                out[idx + 0] = 225;
+                out[idx + 1] = 235;
+                out[idx + 2] = 248;
+                out[idx + 3] = 240;
+            } else {
+                int avgDiff = (std::clamp(dB, 0, 255) + std::clamp(dG, 0, 255) + std::clamp(dR, 0, 255)) / 3;
+                int a = std::clamp(255 - avgDiff, 0, 255);
+                out[idx + 0] = static_cast<BYTE>(std::min<int>(b[idx + 0], a));
+                out[idx + 1] = static_cast<BYTE>(std::min<int>(b[idx + 1], a));
+                out[idx + 2] = static_cast<BYTE>(std::min<int>(b[idx + 2], a));
+                out[idx + 3] = static_cast<BYTE>(a);
             }
-            D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-            m_rt->CreateBitmap(D2D1::SizeU(cw, ch), bytes, cw * 4, &bp, m_cursorBmp.GetAddressOf());
         }
+        D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        m_rt->CreateBitmap(D2D1::SizeU(cw, ch), out.data(), cw * 4, &bp, m_cursorBmp.GetAddressOf());
         SelectObject(dc, old);
-        DeleteObject(dib);
     }
+    if (dibB) DeleteObject(dibB);
+    if (dibW) DeleteObject(dibW);
     DeleteDC(dc);
 }
 
@@ -264,7 +311,7 @@ void CursorFxMod::OnTick() {
             double dy = static_cast<double>(cur.y - prev.y);
             double dist = std::hypot(dx, dy);
             if (dist > 12.0 && !m_potatoMode) {
-                int steps = std::min(5, static_cast<int>(dist / 12.0));
+                int steps = std::min(6, static_cast<int>(dist / 12.0));
                 for (int i = 1; i < steps; ++i) {
                     float t = static_cast<float>(i) / static_cast<float>(steps);
                     m_trail.push_back({
@@ -277,20 +324,21 @@ void CursorFxMod::OnTick() {
         m_trail.push_back({ cur, now });
     }
 
-    ULONGLONG maxAge = (m_blurStrength == 1) ? 95 : (m_blurStrength == 2 ? 150 : 220);
+    ULONGLONG maxAge = (m_blurStrength == 1) ? 110 : (m_blurStrength == 2 ? 175 : 250);
     while (!m_trail.empty() && (now - m_trail.front().tick) > maxAge) {
         m_trail.pop_front();
     }
-    while (!m_ripples.empty() && (now - m_ripples.front().startTick) > 320) {
+    while (!m_ripples.empty() && (now - m_ripples.front().startTick) > 340) {
         m_ripples.pop_front();
     }
 
-    bool activeTrail = m_trail.size() > 1;
-    bool activeRipples = !m_ripples.empty();
-    if (!activeTrail && !activeRipples) {
+    if (m_trail.size() <= 1 && m_ripples.empty()) {
         KillTimer(m_hwnd, TIMER_ID);
         m_timerActive = false;
-        ShowWindow(m_hwnd, SW_HIDE);
+        if (m_visible) {
+            ShowWindow(m_hwnd, SW_HIDE);
+            m_visible = false;
+        }
         return;
     }
 
@@ -300,20 +348,21 @@ void CursorFxMod::OnTick() {
 void CursorFxMod::RenderFrame(ULONGLONG now) {
     POINT cur{};
     GetCursorPos(&cur);
-    int minX = cur.x - 42, minY = cur.y - 42;
-    int maxX = cur.x + 64, maxY = cur.y + 64;
+    int pad = static_cast<int>(std::lround(46.0f * m_scale));
+    int minX = cur.x - pad, minY = cur.y - pad;
+    int maxX = cur.x + pad + m_curW, maxY = cur.y + pad + m_curH;
 
     for (const auto& s : m_trail) {
-        minX = std::min(minX, static_cast<int>(s.pt.x - m_hotX - 4));
-        minY = std::min(minY, static_cast<int>(s.pt.y - m_hotY - 4));
-        maxX = std::max(maxX, static_cast<int>(s.pt.x - m_hotX + m_curW + 4));
-        maxY = std::max(maxY, static_cast<int>(s.pt.y - m_hotY + m_curH + 4));
+        minX = std::min(minX, static_cast<int>(s.pt.x - m_hotX - 6));
+        minY = std::min(minY, static_cast<int>(s.pt.y - m_hotY - 6));
+        maxX = std::max(maxX, static_cast<int>(s.pt.x - m_hotX + m_curW + 6));
+        maxY = std::max(maxY, static_cast<int>(s.pt.y - m_hotY + m_curH + 6));
     }
     for (const auto& r : m_ripples) {
-        minX = std::min(minX, static_cast<int>(r.pt.x - 44));
-        minY = std::min(minY, static_cast<int>(r.pt.y - 44));
-        maxX = std::max(maxX, static_cast<int>(r.pt.x + 44));
-        maxY = std::max(maxY, static_cast<int>(r.pt.y + 44));
+        minX = std::min(minX, static_cast<int>(r.pt.x - pad));
+        minY = std::min(minY, static_cast<int>(r.pt.y - pad));
+        maxX = std::max(maxX, static_cast<int>(r.pt.x + pad));
+        maxY = std::max(maxY, static_cast<int>(r.pt.y + pad));
     }
 
     int boxW = std::clamp(maxX - minX, 64, MAX_SURF_DIM);
@@ -328,15 +377,31 @@ void CursorFxMod::RenderFrame(ULONGLONG now) {
     m_rt->BeginDraw();
     m_rt->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    ULONGLONG maxAge = (m_blurStrength == 1) ? 95 : (m_blurStrength == 2 ? 150 : 220);
-    float peakAlpha = (m_blurStrength == 1) ? 0.24f : (m_blurStrength == 2 ? 0.42f : 0.62f);
+    ULONGLONG maxAge = (m_blurStrength == 1) ? 110 : (m_blurStrength == 2 ? 175 : 250);
+    float peakAlpha = (m_blurStrength == 1) ? 0.28f : (m_blurStrength == 2 ? 0.46f : 0.66f);
 
-    // 1. Clean cursor afterimage motion blur
+    // 1. Clean tapered motion-blur ribbon behind ghosts
+    for (size_t i = 0; i + 1 < m_trail.size(); ++i) {
+        const auto& a = m_trail[i];
+        const auto& b = m_trail[i + 1];
+        float age = static_cast<float>(now - b.tick) / static_cast<float>(maxAge);
+        float frac = 1.0f - std::clamp(age, 0.0f, 1.0f);
+        if (frac <= 0.03f) continue;
+
+        m_trailBrush->SetOpacity(peakAlpha * 0.48f * frac);
+        float strokeW = (1.5f + 4.5f * frac) * m_scale;
+        m_rt->DrawLine(
+            D2D1::Point2F(static_cast<float>(a.pt.x - minX), static_cast<float>(a.pt.y - minY)),
+            D2D1::Point2F(static_cast<float>(b.pt.x - minX), static_cast<float>(b.pt.y - minY)),
+            m_trailBrush.Get(), strokeW, m_roundStroke.Get());
+    }
+
+    // 2. Clean cursor afterimage ghosts
     for (size_t i = 0; i + 1 < m_trail.size(); ++i) {
         const auto& s = m_trail[i];
         float age = static_cast<float>(now - s.tick) / static_cast<float>(maxAge);
         float alpha = peakAlpha * (1.0f - std::clamp(age, 0.0f, 1.0f));
-        if (alpha <= 0.01f) continue;
+        if (alpha <= 0.02f) continue;
 
         float x = static_cast<float>(s.pt.x - minX - m_hotX);
         float y = static_cast<float>(s.pt.y - minY - m_hotY);
@@ -346,33 +411,33 @@ void CursorFxMod::RenderFrame(ULONGLONG now) {
         } else {
             m_fallbackBrush->SetOpacity(alpha);
             m_rt->FillEllipse(
-                D2D1::Ellipse(D2D1::Point2F(x + m_hotX, y + m_hotY), 5.0f, 5.0f),
+                D2D1::Ellipse(D2D1::Point2F(x + m_hotX, y + m_hotY), 4.5f * m_scale, 4.5f * m_scale),
                 m_fallbackBrush.Get());
         }
     }
 
-    // 2. Subtle animated halo ring while moving (animStyle == 2)
+    // 3. Subtle animated halo ring while moving (animStyle == 2)
     if (m_animStyle == 2 && m_trail.size() > 1) {
-        float pulse = 13.0f + 2.5f * std::sin(static_cast<float>(now % 1000) * 0.006283f);
-        m_haloBrush->SetOpacity(0.45f);
+        float pulse = (13.0f + 2.5f * std::sin(static_cast<float>(now % 1000) * 0.006283f)) * m_scale;
+        m_haloBrush->SetOpacity(0.55f);
         m_rt->DrawEllipse(
             D2D1::Ellipse(
                 D2D1::Point2F(static_cast<float>(cur.x - minX), static_cast<float>(cur.y - minY)),
                 pulse, pulse),
-            m_haloBrush.Get(), 1.5f);
+            m_haloBrush.Get(), 1.6f * m_scale);
     }
 
-    // 3. Click ripple animations (animStyle >= 1)
+    // 4. Click ripple animations (animStyle >= 1)
     for (const auto& r : m_ripples) {
-        float t = std::clamp(static_cast<float>(now - r.startTick) / 320.0f, 0.0f, 1.0f);
+        float t = std::clamp(static_cast<float>(now - r.startTick) / 340.0f, 0.0f, 1.0f);
         float ease = 1.0f - (1.0f - t) * (1.0f - t);
-        float radius = 6.0f + ease * 30.0f;
-        m_rippleBrush->SetOpacity((1.0f - t) * 0.85f);
+        float radius = (6.0f + ease * 30.0f) * m_scale;
+        m_rippleBrush->SetOpacity((1.0f - t) * 0.90f);
         m_rt->DrawEllipse(
             D2D1::Ellipse(
                 D2D1::Point2F(static_cast<float>(r.pt.x - minX), static_cast<float>(r.pt.y - minY)),
                 radius, radius),
-            m_rippleBrush.Get(), 2.2f);
+            m_rippleBrush.Get(), 2.4f * m_scale);
     }
 
     if (FAILED(m_rt->EndDraw())) return;
@@ -381,6 +446,9 @@ void CursorFxMod::RenderFrame(ULONGLONG now) {
     POINT srcPt{ 0, 0 };
     SIZE sz{ boxW, boxH };
     BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
     UpdateLayeredWindow(m_hwnd, nullptr, &dstPt, &sz, m_memDC, &srcPt, 0, &bf, ULW_ALPHA);
+    if (!m_visible) {
+        ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
+        m_visible = true;
+    }
 }

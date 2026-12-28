@@ -27,6 +27,7 @@ private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK MouseHookProc(int nCode, WPARAM wParam, LPARAM lParam);
 
+    void UpdateDpi();
     void WakeTimer();
     void OnTick();
     void EnsureCursorBitmap(HCURSOR hCur);
@@ -40,6 +41,8 @@ private:
     int m_animStyle = 2;
     bool m_potatoMode = false;
     bool m_timerActive = false;
+    bool m_visible = false;
+    float m_scale = 1.0f;
 
     std::deque<TrailSample> m_trail;
     std::deque<Ripple> m_ripples;
@@ -55,7 +58,9 @@ private:
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_rt;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_rippleBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_haloBrush;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_trailBrush;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> m_fallbackBrush;
+    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> m_roundStroke;
 
     HCURSOR m_cachedCursor = nullptr;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> m_cursorBmp;

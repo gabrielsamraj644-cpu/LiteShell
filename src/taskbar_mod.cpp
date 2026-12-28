@@ -24,13 +24,21 @@ using FnSetWCA = BOOL(WINAPI*)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
 FnSetWCA g_setWCA = nullptr;
 TaskbarMod* g_self = nullptr;
 
+bool IsTaskbarHwnd(HWND hwnd) {
+    if (!hwnd) return false;
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+    return wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+           wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+}
+
 void ApplyToHwnd(HWND hwnd, bool clear) {
     if (!hwnd || !g_setWCA) return;
     ACCENT_POLICY policy{};
     if (clear) {
         policy.AccentState = ACCENT_ENABLE_TRANSPARENTGRADIENT;
         policy.AccentFlags = 2;
-        policy.GradientColor = 0x01000000; // 0x01 alpha prevents Win11 from rejecting 0x00
+        policy.GradientColor = 0x01000000; // 0x01 alpha prevents Win11 from rejecting pure 0x00
     } else {
         policy.AccentState = ACCENT_DISABLED;
     }
@@ -56,9 +64,15 @@ void TaskbarMod::Start(bool enabled) {
     }
     m_enabled = enabled;
     ApplyNow();
-    if (!m_hook) {
-        m_hook = SetWinEventHook(
+    if (!m_fgHook) {
+        m_fgHook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+            nullptr, WinEventProc, 0, 0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    }
+    if (!m_showHook) {
+        m_showHook = SetWinEventHook(
+            EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW,
             nullptr, WinEventProc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
@@ -76,18 +90,19 @@ void TaskbarMod::ApplyNow() {
 }
 
 void TaskbarMod::Shutdown() {
-    if (m_hook) {
-        UnhookWinEvent(m_hook);
-        m_hook = nullptr;
-    }
+    if (m_fgHook) { UnhookWinEvent(m_fgHook); m_fgHook = nullptr; }
+    if (m_showHook) { UnhookWinEvent(m_showHook); m_showHook = nullptr; }
     m_enabled = false;
     ApplyNow();
     g_self = nullptr;
 }
 
 void CALLBACK TaskbarMod::WinEventProc(
-    HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
-    if (g_self && g_self->m_enabled) {
+    HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
+    if (!g_self || !g_self->m_enabled) return;
+    if (event == EVENT_SYSTEM_FOREGROUND) {
         g_self->ApplyNow();
+    } else if (event == EVENT_OBJECT_SHOW && idObject == OBJID_WINDOW && IsTaskbarHwnd(hwnd)) {
+        ApplyToHwnd(hwnd, true);
     }
 }

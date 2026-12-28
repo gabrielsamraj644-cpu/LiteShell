@@ -30,13 +30,17 @@ private:
     };
 
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
+    void UpdateDpi();
+    void EnsureSurface(int pxW, int pxH);
     bool LoadGif(const std::wstring& path);
-    bool LoadVideoOverlay(const std::wstring& path);
+    bool EnsureVideoEngine();
+    void ReleaseVideoEngine();
     void ClearMedia();
     void UpdateVideoWindow();
     void OnClipboardUpdate();
     void CopyClipToSystem(size_t idx);
-    void OnClick(int x, int y);
+    void OnClick(float dipX, float dipY);
+    void DrawTransportIcon(float cx, float cy, int kind); // 0=prev, 1=play, 2=pause, 3=next
     void Render(bool force = true);
 
     HINSTANCE m_inst = nullptr;
@@ -48,14 +52,18 @@ private:
     bool m_hovered = false;
     int m_tab = 0; // 0 = Music, 1 = Clipboard, 2 = GIF/Video
 
-    float m_curW = 260.0f;
-    float m_curH = 34.0f;
-    float m_tgtW = 260.0f;
-    float m_tgtH = 34.0f;
+    UINT m_dpi = 96;
+    float m_scale = 1.0f;
+
+    // Logical DIPs (scaled by m_scale on render)
+    float m_curW = 280.0f;
+    float m_curH = 36.0f;
+    float m_tgtW = 280.0f;
+    float m_tgtH = 36.0f;
     bool m_animTimer = false;
     bool m_gifTimer = false;
+    bool m_vidReleaseTimer = false;
 
-    // Dirty-check state to skip idle repaints
     std::wstring m_lastRenderedText;
     bool m_lastPlaying = false;
     int m_lastProgBucket = -1;
@@ -78,6 +86,8 @@ private:
     HBITMAP m_dib = nullptr;
     HBITMAP m_oldBmp = nullptr;
     void* m_bits = nullptr;
+    int m_surfW = 0;
+    int m_surfH = 0;
 
     Microsoft::WRL::ComPtr<ID2D1Factory> m_d2dFactory;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> m_rt;

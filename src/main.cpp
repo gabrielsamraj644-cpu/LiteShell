@@ -1,4 +1,5 @@
 #include "config.h"
+#include "mf_init.h"
 #include "taskbar_mod.h"
 #include "cursor_fx.h"
 #include "wallpaper_mod.h"
@@ -7,7 +8,6 @@
 #include "hub_window.h"
 #include <windows.h>
 #include <commdlg.h>
-#include <mfapi.h>
 #include <shellapi.h>
 
 namespace {
@@ -31,6 +31,7 @@ enum MenuId {
 
 HINSTANCE g_inst = nullptr;
 HWND g_trayHwnd = nullptr;
+UINT g_wmTaskbarCreated = 0;
 AppConfig g_cfg;
 TaskbarMod g_taskbar;
 CursorFxMod g_cursor;
@@ -86,7 +87,7 @@ void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(m, MF_STRING, ID_OPEN_HUB, L"Open LiteShell Mod Hub...");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_cfg.clearTaskbar ? MF_CHECKED : 0), ID_TASKBAR, L"Clear Taskbar");
-    AppendMenuW(m, MF_STRING | (g_cfg.cursorFx ? MF_CHECKED : 0), ID_CURSOR_FX, L"Cursor Animation & Blur");
+    AppendMenuW(m, MF_STRING | (g_cfg.cursorFx ? MF_CHECKED : 0), ID_CURSOR_FX, L"Cursor Animation && Blur");
     AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 1 ? MF_CHECKED : 0), ID_BLUR_LOW, L"  Blur: Low");
     AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 2 ? MF_CHECKED : 0), ID_BLUR_CLEAN, L"  Blur: Clean");
     AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 3 ? MF_CHECKED : 0), ID_BLUR_STRONG, L"  Blur: Strong");
@@ -111,6 +112,11 @@ void ShowTrayMenu(HWND hwnd) {
 }
 
 LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (g_wmTaskbarCreated && msg == g_wmTaskbarCreated) {
+        Shell_NotifyIconW(NIM_ADD, &g_nid);
+        g_taskbar.ApplyNow();
+        return 0;
+    }
     if (msg == WM_TRAY) {
         if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
             OpenModHub();
@@ -167,7 +173,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_inst = inst;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    MFStartup(MF_VERSION);
+    g_wmTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
     g_cfg = LoadConfig();
 
@@ -176,8 +182,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.hInstance = inst;
     wc.lpszClassName = L"LiteShellTray";
     RegisterClassExW(&wc);
-    g_trayHwnd = CreateWindowExW(0, wc.lpszClassName, L"LiteShell", 0,
-        0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
+    // Hidden top-level WS_POPUP (not HWND_MESSAGE) so TaskbarCreated broadcasts arrive
+    g_trayHwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"LiteShell",
+        WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
 
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = g_trayHwnd;
@@ -212,7 +219,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
     DestroyWindow(g_trayHwnd);
-    MFShutdown();
+    ShutdownMFIfStarted();
     CoUninitialize();
     if (mutex) CloseHandle(mutex);
     return 0;

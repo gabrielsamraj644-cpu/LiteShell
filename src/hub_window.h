@@ -22,11 +22,15 @@ private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     void CreateControls();
     void UpdateRamLabel();
+    void UpdateMediaLabels();
+    bool IsAutoStartEnabled() const;
+    void SetAutoStartEnabled(bool enabled);
 
     HINSTANCE m_inst = nullptr;
     HWND m_hwnd = nullptr;
     AppConfig* m_cfg = nullptr;
     HubCallbacks m_cb;
+    float m_scale = 1.0f;
 
     HFONT m_font = nullptr;
     HFONT m_titleFont = nullptr;
@@ -38,5 +42,8 @@ private:
     HWND m_cmbAnim = nullptr;
     HWND m_chkNotch = nullptr;
     HWND m_chkPotato = nullptr;
+    HWND m_chkAutoStart = nullptr;
     HWND m_lblRam = nullptr;
+    HWND m_lblWpFile = nullptr;
+    HWND m_lblNmFile = nullptr;
 };

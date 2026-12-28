@@ -13,5 +13,6 @@ private:
         HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
 
     bool m_enabled = false;
-    HWINEVENTHOOK m_hook = nullptr;
+    HWINEVENTHOOK m_fgHook = nullptr;
+    HWINEVENTHOOK m_showHook = nullptr;
 };
