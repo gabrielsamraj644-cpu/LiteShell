@@ -5,3 +5,4 @@ out/
 *.suo
 *.pdb
 *.ilk
+dist/

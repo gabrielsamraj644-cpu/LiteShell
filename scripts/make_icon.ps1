@@ -30,19 +30,19 @@ function Render-IconPng([int]$size) {
 
     # Dark obsidian squircle base
     $basePath = New-RoundedRectPath $pad $pad $bw $bw $rad
-    $bgGrad = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-        (New-Object System.Drawing.PointF($pad, $pad)),
-        (New-Object System.Drawing.PointF($pad, $s - $pad)),
-        [System.Drawing.Color]::FromArgb(255, 26, 31, 42),
-        [System.Drawing.Color]::FromArgb(255, 14, 17, 24)
-    )
+    $topPt = New-Object System.Drawing.PointF($pad, $pad)
+    $botPt = New-Object System.Drawing.PointF($pad, ($s - $pad))
+    $cTop  = [System.Drawing.Color]::FromArgb(255, 26, 31, 42)
+    $cBot  = [System.Drawing.Color]::FromArgb(255, 14, 17, 24)
+    $bgGrad = New-Object System.Drawing.Drawing2D.LinearGradientBrush($topPt, $botPt, $cTop, $cBot)
     $g.FillPath($bgGrad, $basePath)
-    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(165, 92, 168, 224), [Math]::Max(1.0, $s * 0.03))
+    $penWidth = [float][Math]::Max(1.0, $s * 0.03)
+    $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(165, 92, 168, 224), $penWidth)
     $g.DrawPath($borderPen, $basePath)
 
     # Top glowing Dynamic Notch pill
     $nw = $s * 0.44
-    $nh = [Math]::Max(2.0, $s * 0.11)
+    $nh = [float][Math]::Max(2.0, $s * 0.11)
     $nx = ($s - $nw) * 0.5
     $ny = $s * 0.17
     $notchPath = New-RoundedRectPath $nx $ny $nw $nh ($nh * 0.48)
@@ -59,7 +59,8 @@ function Render-IconPng([int]$size) {
     $g.FillPath($c2Brush, $c2Path)
 
     # Subtle clear taskbar bar at bottom
-    $tbPath = New-RoundedRectPath ($s * 0.22) ($s * 0.80) ($s * 0.56) ([Math]::Max(1.5, $s * 0.065)) ($s * 0.03)
+    $tbH = [float][Math]::Max(1.5, $s * 0.065)
+    $tbPath = New-RoundedRectPath ($s * 0.22) ($s * 0.80) ($s * 0.56) $tbH ($s * 0.03)
     $tbBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(180, 220, 238, 255))
     $g.FillPath($tbBrush, $tbPath)
 
