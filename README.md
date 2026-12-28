@@ -1,6 +1,17 @@
-# LiteShell v2.0
+# LiteShell v2.0.1
+
+![Version](https://img.shields.io/github/v/release/gabrielsamraj644-cpu/LiteShell)
+![Build](https://img.shields.io/github/actions/workflow/status/gabrielsamraj644-cpu/LiteShell/release.yml)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey)
 
 Lightweight, native C++20 desktop mods for Windows 10/11 — engineered for low RAM, **0.00% idle CPU**, and zero runtime bloat. Ships as a single portable `.exe` or per-user installer.
+
+## Quick Start
+
+1. Download the latest release from [GitHub Releases](https://github.com/gabrielsamraj644-cpu/LiteShell/releases): either `LiteShell-vX.X.X-win64.zip` (portable) or `LiteShell-vX.X.X-Setup.exe` (per-user installer, no admin required).
+2. _(Optional, recommended)_ Verify the download against `SHA256SUMS.txt`: `Get-FileHash .\LiteShell-vX.X.X-win64.zip -Algorithm SHA256`.
+3. Run `LiteShell.exe` (or install via Setup.exe and launch from the Start menu). Left-click the tray icon to open the Mod Hub; right-click it for quick toggles and clean exit.
+4. In the Mod Hub, pick your taskbar style, tweak cursor FX / accent colour, and enable **Start LiteShell automatically with Windows** for autostart.
 
 ## Features
 
