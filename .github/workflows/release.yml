@@ -3,52 +3,49 @@ name: Build & Release
 on:
   push:
     tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version (without leading v)"
-        required: false
-        default: "2.0.0"
+      - "v*.*.*"
 
 permissions:
   contents: write
 
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  release:
+    runs-on: windows-2022
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
-      - name: Resolve version
-        id: ver
+      - name: Ensure Inno Setup is on PATH
         shell: pwsh
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $v = "${{ github.event.inputs.version }}"
-          } else {
-            $v = "${{ github.ref_name }}" -replace '^v', ''
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6",
+              "$env:ProgramFiles\Inno Setup 6",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6"
+            )
+            $found = $candidates | Where-Object { Test-Path (Join-Path $_ "ISCC.exe") } | Select-Object -First 1
+            if (-not $found) {
+              choco install innosetup --yes --no-progress
+              $found = $candidates | Where-Object { Test-Path (Join-Path $_ "ISCC.exe") } | Select-Object -First 1
+            }
+            if (-not $found) { throw "ISCC.exe not found after install" }
+            $found | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
-          "version=$v" >> $env:GITHUB_OUTPUT
 
-      - name: Install Inno Setup
+      - name: Build and package
         shell: pwsh
-        run: choco install innosetup -y --no-progress
-
-      - name: Build and package release
-        shell: pwsh
-        run: .\scripts\package_release.ps1 -Version "${{ steps.ver.outputs.version }}"
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: LiteShell-v${{ steps.ver.outputs.version }}-win64
-          path: dist/*
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1 -Version $version
+          Get-ChildItem dist
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          files: dist/*
+          files: |
+            dist/*.zip
+            dist/*.exe
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true
