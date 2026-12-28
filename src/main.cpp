@@ -1,0 +1,219 @@
+#include "config.h"
+#include "taskbar_mod.h"
+#include "cursor_fx.h"
+#include "wallpaper_mod.h"
+#include "media_lyrics.h"
+#include "notch_mod.h"
+#include "hub_window.h"
+#include <windows.h>
+#include <commdlg.h>
+#include <mfapi.h>
+#include <shellapi.h>
+
+namespace {
+constexpr UINT WM_TRAY = WM_APP + 1;
+enum MenuId {
+    ID_OPEN_HUB = 100,
+    ID_TASKBAR,
+    ID_CURSOR_FX,
+    ID_BLUR_LOW,
+    ID_BLUR_CLEAN,
+    ID_BLUR_STRONG,
+    ID_WP_SET,
+    ID_WP_PAUSE,
+    ID_WP_CLEAR,
+    ID_NOTCH_TOGGLE,
+    ID_NOTCH_MEDIA,
+    ID_NOTCH_CLEAR,
+    ID_POTATO,
+    ID_EXIT
+};
+
+HINSTANCE g_inst = nullptr;
+HWND g_trayHwnd = nullptr;
+AppConfig g_cfg;
+TaskbarMod g_taskbar;
+CursorFxMod g_cursor;
+WallpaperMod g_wp;
+MediaLyricsService g_media;
+NotchMod g_notch;
+HubWindow g_hub;
+NOTIFYICONDATAW g_nid{};
+
+std::wstring PickFile(HWND owner, const wchar_t* filter) {
+    wchar_t file[MAX_PATH]{};
+    OPENFILENAMEW ofn{ sizeof(ofn) };
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (GetOpenFileNameW(&ofn)) return file;
+    return {};
+}
+
+void ApplyAllConfig() {
+    g_taskbar.SetEnabled(g_cfg.clearTaskbar);
+    g_cursor.SetEnabled(g_cfg.cursorFx);
+    g_cursor.SetBlurStrength(g_cfg.blurStrength);
+    g_cursor.SetAnimStyle(g_cfg.cursorAnim);
+    g_cursor.SetPotatoMode(g_cfg.potatoMode);
+    g_wp.SetPotatoMode(g_cfg.potatoMode);
+    g_notch.SetEnabled(g_cfg.notchEnabled);
+    g_notch.SetPotatoMode(g_cfg.potatoMode);
+    SaveConfig(g_cfg);
+}
+
+void OpenModHub() {
+    HubCallbacks cb;
+    cb.onConfigChanged = []() { ApplyAllConfig(); };
+    cb.onPickWallpaper = []() {
+        auto p = PickFile(g_trayHwnd, L"Video Files\0*.mp4;*.mkv;*.webm;*.mov;*.wmv\0All Files\0*.*\0");
+        if (!p.empty() && g_wp.SetVideo(p)) { g_cfg.wallpaperPath = p; SaveConfig(g_cfg); }
+    };
+    cb.onTogglePauseWallpaper = []() { g_wp.ToggleManualPause(); };
+    cb.onClearWallpaper = []() { g_cfg.wallpaperPath.clear(); g_wp.Clear(); SaveConfig(g_cfg); };
+    cb.onPickNotchMedia = []() {
+        auto p = PickFile(g_trayHwnd, L"GIF & Video\0*.gif;*.mp4;*.webm;*.mov\0All Files\0*.*\0");
+        if (!p.empty()) { g_cfg.notchMediaPath = p; g_notch.SetMedia(p); SaveConfig(g_cfg); }
+    };
+    cb.onClearNotchMedia = []() { g_cfg.notchMediaPath.clear(); g_notch.SetMedia(L""); SaveConfig(g_cfg); };
+    g_hub.Show(g_inst, &g_cfg, std::move(cb));
+}
+
+void ShowTrayMenu(HWND hwnd) {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, ID_OPEN_HUB, L"Open LiteShell Mod Hub...");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (g_cfg.clearTaskbar ? MF_CHECKED : 0), ID_TASKBAR, L"Clear Taskbar");
+    AppendMenuW(m, MF_STRING | (g_cfg.cursorFx ? MF_CHECKED : 0), ID_CURSOR_FX, L"Cursor Animation & Blur");
+    AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 1 ? MF_CHECKED : 0), ID_BLUR_LOW, L"  Blur: Low");
+    AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 2 ? MF_CHECKED : 0), ID_BLUR_CLEAN, L"  Blur: Clean");
+    AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 3 ? MF_CHECKED : 0), ID_BLUR_STRONG, L"  Blur: Strong");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_WP_SET, L"Set 4K Live Wallpaper...");
+    AppendMenuW(m, MF_STRING | (g_wp.IsManuallyPaused() ? MF_CHECKED : 0), ID_WP_PAUSE, L"Pause Wallpaper");
+    AppendMenuW(m, MF_STRING, ID_WP_CLEAR, L"Clear Wallpaper");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (g_cfg.notchEnabled ? MF_CHECKED : 0), ID_NOTCH_TOGGLE, L"Dynamic Notch");
+    AppendMenuW(m, MF_STRING, ID_NOTCH_MEDIA, L"Set Notch GIF / Video...");
+    AppendMenuW(m, MF_STRING, ID_NOTCH_CLEAR, L"Clear Notch Media");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | (g_cfg.potatoMode ? MF_CHECKED : 0), ID_POTATO, L"Potato PC Mode");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit LiteShell");
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    SetForegroundWindow(hwnd);
+    TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(m);
+}
+
+LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TRAY) {
+        if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+            OpenModHub();
+            return 0;
+        }
+        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU) {
+            ShowTrayMenu(hwnd);
+            return 0;
+        }
+    }
+    if (msg == WM_COMMAND) {
+        switch (LOWORD(wp)) {
+        case ID_OPEN_HUB: OpenModHub(); return 0;
+        case ID_TASKBAR:  g_cfg.clearTaskbar = !g_cfg.clearTaskbar; break;
+        case ID_CURSOR_FX: g_cfg.cursorFx = !g_cfg.cursorFx; break;
+        case ID_BLUR_LOW: g_cfg.blurStrength = 1; break;
+        case ID_BLUR_CLEAN: g_cfg.blurStrength = 2; break;
+        case ID_BLUR_STRONG: g_cfg.blurStrength = 3; break;
+        case ID_WP_SET: {
+            auto p = PickFile(hwnd, L"Video Files\0*.mp4;*.mkv;*.webm;*.mov;*.wmv\0All Files\0*.*\0");
+            if (!p.empty() && g_wp.SetVideo(p)) g_cfg.wallpaperPath = p;
+            break;
+        }
+        case ID_WP_PAUSE: g_wp.ToggleManualPause(); return 0;
+        case ID_WP_CLEAR: g_cfg.wallpaperPath.clear(); g_wp.Clear(); break;
+        case ID_NOTCH_TOGGLE: g_cfg.notchEnabled = !g_cfg.notchEnabled; break;
+        case ID_NOTCH_MEDIA: {
+            auto p = PickFile(hwnd, L"GIF & Video\0*.gif;*.mp4;*.webm;*.mov\0All Files\0*.*\0");
+            if (!p.empty()) { g_cfg.notchMediaPath = p; g_notch.SetMedia(p); }
+            break;
+        }
+        case ID_NOTCH_CLEAR: g_cfg.notchMediaPath.clear(); g_notch.SetMedia(L""); break;
+        case ID_POTATO: g_cfg.potatoMode = !g_cfg.potatoMode; break;
+        case ID_EXIT:
+            SaveConfig(g_cfg);
+            PostQuitMessage(0);
+            return 0;
+        }
+        ApplyAllConfig();
+        g_hub.SyncFromConfig();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"LiteShell_SingleInstance_Mutex");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (mutex) CloseHandle(mutex);
+        return 0;
+    }
+
+    g_inst = inst;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    MFStartup(MF_VERSION);
+
+    g_cfg = LoadConfig();
+
+    WNDCLASSEXW wc{ sizeof(wc) };
+    wc.lpfnWndProc = TrayProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"LiteShellTray";
+    RegisterClassExW(&wc);
+    g_trayHwnd = CreateWindowExW(0, wc.lpszClassName, L"LiteShell", 0,
+        0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
+
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_trayHwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAY;
+    g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(g_nid.szTip, L"LiteShell (Click for Mod Hub)");
+    Shell_NotifyIconW(NIM_ADD, &g_nid);
+
+    g_taskbar.Start(g_cfg.clearTaskbar);
+    g_cursor.Start(inst, g_cfg.cursorFx, g_cfg.blurStrength, g_cfg.cursorAnim, g_cfg.potatoMode);
+    g_wp.Start(inst, g_cfg.wallpaperPath, g_cfg.potatoMode);
+    g_media.Start();
+    g_notch.Start(inst, &g_media, g_cfg.notchEnabled, g_cfg.notchMediaPath, g_cfg.potatoMode);
+
+    OpenModHub();
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    SaveConfig(g_cfg);
+    g_hub.Close();
+    g_notch.Shutdown();
+    g_media.Stop();
+    g_wp.Shutdown();
+    g_cursor.Shutdown();
+    g_taskbar.Shutdown();
+
+    Shell_NotifyIconW(NIM_DELETE, &g_nid);
+    DestroyWindow(g_trayHwnd);
+    MFShutdown();
+    CoUninitialize();
+    if (mutex) CloseHandle(mutex);
+    return 0;
+}
