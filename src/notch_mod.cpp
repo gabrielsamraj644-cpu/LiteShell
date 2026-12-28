@@ -1,15 +1,13 @@
 #include "notch_mod.h"
 #include "media_lyrics.h"
-#include "mf_init.h"
+#include "worker_ipc.h"
 #include <windowsx.h>
-#include <d3d10.h>
-#include <shlwapi.h>
-#include <oleauto.h>
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <iomanip>
+#include <sstream>
 
 namespace {
 constexpr float COLLAPSED_W = 280.0f;
@@ -23,39 +21,9 @@ constexpr UINT_PTR TIMER_ANIM        = 1;
 constexpr UINT_PTR TIMER_POLL        = 2;
 constexpr UINT_PTR TIMER_GIF         = 3;
 constexpr UINT_PTR TIMER_VID_RELEASE = 4;
-constexpr UINT WM_APP_NOTCH_PLAY     = WM_APP + 40;
+constexpr UINT_PTR TIMER_HOVER_CHECK = 5;
 
 NotchMod* g_notch = nullptr;
-
-class NotchMediaNotify final : public IMFMediaEngineNotify {
-public:
-    explicit NotchMediaNotify(HWND target) : m_target(target) {}
-    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
-        if (!ppv) return E_POINTER;
-        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFMediaEngineNotify)) {
-            *ppv = static_cast<IMFMediaEngineNotify*>(this);
-            AddRef();
-            return S_OK;
-        }
-        *ppv = nullptr;
-        return E_NOINTERFACE;
-    }
-    STDMETHODIMP_(ULONG) AddRef() override { return ++m_ref; }
-    STDMETHODIMP_(ULONG) Release() override {
-        ULONG r = --m_ref;
-        if (r == 0) delete this;
-        return r;
-    }
-    STDMETHODIMP EventNotify(DWORD ev, DWORD_PTR, DWORD) override {
-        if (ev == MF_MEDIA_ENGINE_EVENT_CANPLAY || ev == MF_MEDIA_ENGINE_EVENT_PLAYING) {
-            PostMessageW(m_target, WM_APP_NOTCH_PLAY, ev, 0);
-        }
-        return S_OK;
-    }
-private:
-    std::atomic<ULONG> m_ref{ 1 };
-    HWND m_target = nullptr;
-};
 
 bool EndsWithNoCase(const std::wstring& s, const wchar_t* suf) {
     size_t sl = s.size(), fl = wcslen(suf);
@@ -181,7 +149,7 @@ void NotchMod::SetEnabled(bool enabled) {
         Render(true);
     } else {
         ShowWindow(m_hwnd, SW_HIDE);
-        ReleaseVideoEngine();
+        ReleaseVideoWorker();
     }
 }
 
@@ -189,20 +157,29 @@ void NotchMod::SetPotatoMode(bool potato) {
     m_potatoMode = potato;
 }
 
-void NotchMod::ReleaseVideoEngine() {
+double NotchMod::GetWorkerRamMB() const {
+    return WorkerIpc::GetProcessWorkingSetMB(m_workerProc);
+}
+
+void NotchMod::ComputeVideoRect(int& vx, int& vy, int& vw, int& vh, int& vr) const {
+    int pxW = static_cast<int>(std::lround(m_curW * m_scale));
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int nx = (sw - pxW) / 2;
+    int dstY = static_cast<int>(std::lround(6.0f * m_scale));
+    vw = static_cast<int>(std::lround(VID_DIP_W * m_scale));
+    vh = static_cast<int>(std::lround(VID_DIP_H * m_scale));
+    vr = static_cast<int>(std::lround(14.0f * m_scale));
+    vx = nx + (pxW - vw) / 2;
+    vy = dstY + static_cast<int>(std::lround(50.0f * m_scale));
+}
+
+void NotchMod::ReleaseVideoWorker() {
     if (m_vidReleaseTimer && m_hwnd) {
         KillTimer(m_hwnd, TIMER_VID_RELEASE);
         m_vidReleaseTimer = false;
     }
     m_videoReady = false;
-    if (m_engine) { m_engine->Shutdown(); m_engine.Reset(); }
-    m_dxgi.Reset();
-    m_d3d.Reset();
-    if (m_videoHwnd) { DestroyWindow(m_videoHwnd); m_videoHwnd = nullptr; }
-    if (m_mfAcquired) {
-        m_mfAcquired = false;
-        ReleaseMF();
-    }
+    WorkerIpc::StopMediaWorker(m_workerProc, m_workerHwnd);
 }
 
 void NotchMod::ClearMedia() {
@@ -211,7 +188,7 @@ void NotchMod::ClearMedia() {
     m_gifBmp.Reset();
     m_gifIdx = 0;
     m_uploadedGifIdx = static_cast<size_t>(-1);
-    ReleaseVideoEngine();
+    ReleaseVideoWorker();
     m_isVideo = false;
     m_mediaPath.clear();
 }
@@ -336,84 +313,28 @@ bool NotchMod::LoadGif(const std::wstring& path) {
     return !m_gifFrames.empty();
 }
 
-bool NotchMod::EnsureVideoEngine() {
-    if (m_engine) return true;
+bool NotchMod::EnsureVideoWorker() {
+    if (WorkerIpc::IsWorkerAlive(m_workerProc)) return true;
+    if (m_workerProc) {
+        CloseHandle(m_workerProc);
+        m_workerProc = nullptr;
+        m_workerHwnd = nullptr;
+    }
     if (!m_isVideo || m_mediaPath.empty()) return false;
-    if (!AcquireMF()) return false;
-    m_mfAcquired = true;
+
     m_videoReady = false;
+    int vx = 0, vy = 0, vw = 0, vh = 0, vr = 0;
+    ComputeVideoRect(vx, vy, vw, vh, vr);
 
-    int vw = static_cast<int>(std::lround(VID_DIP_W * m_scale));
-    int vh = static_cast<int>(std::lround(VID_DIP_H * m_scale));
-    int vr = static_cast<int>(std::lround(14.0f * m_scale));
+    std::wostringstream args;
+    args << L"--mode notch"
+         << L" --owner " << std::hex << reinterpret_cast<uintptr_t>(m_hwnd) << std::dec
+         << L" --x " << vx << L" --y " << vy
+         << L" --w " << vw << L" --h " << vh << L" --radius " << vr
+         << L" --media \"" << m_mediaPath << L"\"";
 
-    WNDCLASSEXW wc{ sizeof(wc) };
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = m_inst;
-    wc.lpszClassName = L"LiteShellNotchVid";
-    RegisterClassExW(&wc);
-
-    m_videoHwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        wc.lpszClassName, L"", WS_POPUP, 0, 0, vw, vh, m_hwnd, nullptr, m_inst, nullptr);
-    if (!m_videoHwnd) {
-        ReleaseVideoEngine();
-        return false;
-    }
-    SetWindowRgn(m_videoHwnd, CreateRoundRectRgn(0, 0, vw, vh, vr, vr), TRUE);
-
-    UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-    D3D_FEATURE_LEVEL fl{};
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-        nullptr, 0, D3D11_SDK_VERSION, m_d3d.GetAddressOf(), &fl, nullptr))) {
-        ReleaseVideoEngine();
-        return false;
-    }
-    Microsoft::WRL::ComPtr<ID3D10Multithread> mt;
-    if (SUCCEEDED(m_d3d.As(&mt))) mt->SetMultithreadProtected(TRUE);
-
-    UINT token = 0;
-    if (FAILED(MFCreateDXGIDeviceManager(&token, m_dxgi.GetAddressOf())) ||
-        FAILED(m_dxgi->ResetDevice(m_d3d.Get(), token))) {
-        ReleaseVideoEngine();
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IMFMediaEngineClassFactory> fac;
-    if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(fac.GetAddressOf())))) {
-        ReleaseVideoEngine();
-        return false;
-    }
-
-    Microsoft::WRL::ComPtr<IMFAttributes> attrs;
-    if (FAILED(MFCreateAttributes(attrs.GetAddressOf(), 3))) {
-        ReleaseVideoEngine();
-        return false;
-    }
-    auto* n = new NotchMediaNotify(m_hwnd);
-    attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, n);
-    n->Release();
-    attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, m_dxgi.Get());
-    attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, reinterpret_cast<UINT64>(m_videoHwnd));
-
-    if (FAILED(fac->CreateInstance(0, attrs.Get(), m_engine.GetAddressOf()))) {
-        ReleaseVideoEngine();
-        return false;
-    }
-    m_engine->SetMuted(TRUE);
-    m_engine->SetLoop(TRUE);
-    m_engine->SetAutoPlay(TRUE);
-
-    wchar_t urlBuf[MAX_PATH * 4]{};
-    DWORD len = MAX_PATH * 4;
-    if (FAILED(UrlCreateFromPathW(m_mediaPath.c_str(), urlBuf, &len, 0))) {
-        wcscpy_s(urlBuf, m_mediaPath.c_str());
-    }
-    BSTR b = SysAllocString(urlBuf);
-    m_engine->SetSource(b);
-    SysFreeString(b);
-    return true;
+    m_workerProc = WorkerIpc::SpawnMediaWorker(args.str());
+    return m_workerProc != nullptr;
 }
 
 void NotchMod::UpdateVideoWindow() {
@@ -424,32 +345,38 @@ void NotchMod::UpdateVideoWindow() {
             KillTimer(m_hwnd, TIMER_VID_RELEASE);
             m_vidReleaseTimer = false;
         }
-        if (!EnsureVideoEngine()) return;
+        if (!EnsureVideoWorker()) return;
 
-        int pxW = static_cast<int>(std::lround(m_curW * m_scale));
-        int sw = GetSystemMetrics(SM_CXSCREEN);
-        int nx = (sw - pxW) / 2;
-        int dstY = static_cast<int>(std::lround(6.0f * m_scale));
-        int vw = static_cast<int>(std::lround(VID_DIP_W * m_scale));
-        int vh = static_cast<int>(std::lround(VID_DIP_H * m_scale));
-        int vx = nx + (pxW - vw) / 2;
-        int vy = dstY + static_cast<int>(std::lround(50.0f * m_scale));
-
-        SetWindowPos(m_videoHwnd, HWND_TOPMOST, vx, vy, vw, vh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        Microsoft::WRL::ComPtr<IMFMediaEngineEx> ex;
-        if (SUCCEEDED(m_engine.As(&ex))) {
-            RECT r{ 0, 0, vw, vh };
-            MFARGB blk{ 0, 0, 0, 255 };
-            ex->UpdateVideoStream(nullptr, &r, &blk);
+        if (m_workerHwnd && IsWindow(m_workerHwnd)) {
+            int vx = 0, vy = 0, vw = 0, vh = 0, vr = 0;
+            ComputeVideoRect(vx, vy, vw, vh, vr);
+            PostMessageW(m_workerHwnd, WorkerIpc::WM_WORKER_RECT,
+                WorkerIpc::PackPos(vx, vy), WorkerIpc::PackSize(vw, vh));
+            PostMessageW(m_workerHwnd, WorkerIpc::WM_WORKER_PLAY, 0, 0);
         }
-        m_engine->Play();
-    } else if (m_engine) {
-        if (m_videoHwnd) ShowWindow(m_videoHwnd, SW_HIDE);
-        m_engine->Pause();
+    } else if (WorkerIpc::IsWorkerAlive(m_workerProc)) {
+        if (m_workerHwnd && IsWindow(m_workerHwnd)) {
+            PostMessageW(m_workerHwnd, WorkerIpc::WM_WORKER_PAUSE, 0, 0);
+        }
         if (!m_vidReleaseTimer && m_hwnd) {
             m_vidReleaseTimer = true;
             SetTimer(m_hwnd, TIMER_VID_RELEASE, 4000, nullptr);
         }
+    }
+}
+
+void NotchMod::CollapseNotch() {
+    m_hovered = false;
+    m_tgtW = COLLAPSED_W;
+    m_tgtH = COLLAPSED_H;
+    if (m_gifTimer && m_hwnd) {
+        KillTimer(m_hwnd, TIMER_GIF);
+        m_gifTimer = false;
+    }
+    UpdateVideoWindow();
+    if (!m_animTimer && m_hwnd) {
+        m_animTimer = true;
+        SetTimer(m_hwnd, TIMER_ANIM, m_potatoMode ? 33 : 16, nullptr);
     }
 }
 
@@ -679,6 +606,7 @@ void NotchMod::Shutdown() {
         RemoveClipboardFormatListener(m_hwnd);
         KillTimer(m_hwnd, TIMER_ANIM);
         KillTimer(m_hwnd, TIMER_POLL);
+        KillTimer(m_hwnd, TIMER_HOVER_CHECK);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
@@ -701,12 +629,19 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!g_notch) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_MOUSEMOVE:
+        if (g_notch->m_hoverWatchTimer) {
+            KillTimer(hwnd, TIMER_HOVER_CHECK);
+            g_notch->m_hoverWatchTimer = false;
+        }
+        if (!g_notch->m_trackingLeave) {
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            g_notch->m_trackingLeave = true;
+        }
         if (!g_notch->m_hovered) {
             g_notch->m_hovered = true;
             g_notch->m_tgtW = EXPANDED_W;
             g_notch->m_tgtH = EXPANDED_H;
-            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
-            TrackMouseEvent(&tme);
             if (!g_notch->m_animTimer) {
                 g_notch->m_animTimer = true;
                 SetTimer(hwnd, TIMER_ANIM, g_notch->m_potatoMode ? 33 : 16, nullptr);
@@ -717,20 +652,21 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         return 0;
-    case WM_MOUSELEAVE:
-        g_notch->m_hovered = false;
-        g_notch->m_tgtW = COLLAPSED_W;
-        g_notch->m_tgtH = COLLAPSED_H;
-        if (g_notch->m_gifTimer) {
-            KillTimer(hwnd, TIMER_GIF);
-            g_notch->m_gifTimer = false;
+    case WM_MOUSELEAVE: {
+        g_notch->m_trackingLeave = false;
+        POINT pt{};
+        RECT rc{};
+        if (GetCursorPos(&pt) && GetWindowRect(hwnd, &rc) && PtInRect(&rc, pt)) {
+            // Cursor entered the cross-process LiteShellNotchVid window inside our bounds
+            if (!g_notch->m_hoverWatchTimer) {
+                g_notch->m_hoverWatchTimer = true;
+                SetTimer(hwnd, TIMER_HOVER_CHECK, 60, nullptr);
+            }
+            return 0;
         }
-        g_notch->UpdateVideoWindow();
-        if (!g_notch->m_animTimer) {
-            g_notch->m_animTimer = true;
-            SetTimer(hwnd, TIMER_ANIM, g_notch->m_potatoMode ? 33 : 16, nullptr);
-        }
+        g_notch->CollapseNotch();
         return 0;
+    }
     case WM_LBUTTONDOWN:
         g_notch->OnClick(
             static_cast<float>(GET_X_LPARAM(lp)) / g_notch->m_scale,
@@ -744,11 +680,13 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_notch->UpdateDpi();
         g_notch->Render(true);
         return 0;
-    case WM_APP_NOTCH_PLAY:
-        if (wp == MF_MEDIA_ENGINE_EVENT_CANPLAY || wp == MF_MEDIA_ENGINE_EVENT_PLAYING) {
-            g_notch->m_videoReady = true;
-        }
+    case WorkerIpc::WM_WORKER_READY:
+        if (!WorkerIpc::IsWorkerAlive(g_notch->m_workerProc)) return 0;
+        g_notch->m_workerHwnd = reinterpret_cast<HWND>(wp);
         g_notch->UpdateVideoWindow();
+        return 0;
+    case WorkerIpc::WM_WORKER_CANPLAY:
+        g_notch->m_videoReady = true;
         g_notch->Render(true);
         return 0;
     case WM_TIMER:
@@ -774,7 +712,15 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
         } else if (wp == TIMER_VID_RELEASE) {
             if (!g_notch->m_hovered || g_notch->m_tab != 2 || !g_notch->m_enabled) {
-                g_notch->ReleaseVideoEngine();
+                g_notch->ReleaseVideoWorker();
+            }
+        } else if (wp == TIMER_HOVER_CHECK) {
+            POINT pt{};
+            RECT rc{};
+            if (!GetCursorPos(&pt) || !GetWindowRect(hwnd, &rc) || !PtInRect(&rc, pt)) {
+                KillTimer(hwnd, TIMER_HOVER_CHECK);
+                g_notch->m_hoverWatchTimer = false;
+                g_notch->CollapseNotch();
             }
         }
         return 0;

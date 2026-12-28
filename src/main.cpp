@@ -1,5 +1,6 @@
 #include "config.h"
-#include "mf_init.h"
+#include "resource.h"
+#include "media_worker.h"
 #include "taskbar_mod.h"
 #include "cursor_fx.h"
 #include "wallpaper_mod.h"
@@ -9,6 +10,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <cwchar>
 
 namespace {
 constexpr UINT WM_TRAY = WM_APP + 1;
@@ -31,6 +33,7 @@ enum MenuId {
 
 HINSTANCE g_inst = nullptr;
 HWND g_trayHwnd = nullptr;
+HICON g_trayIcon = nullptr;
 UINT g_wmTaskbarCreated = 0;
 AppConfig g_cfg;
 TaskbarMod g_taskbar;
@@ -80,6 +83,7 @@ void OpenModHub() {
         if (!p.empty()) { g_cfg.notchMediaPath = p; g_notch.SetMedia(p); SaveConfig(g_cfg); }
     };
     cb.onClearNotchMedia = []() { g_cfg.notchMediaPath.clear(); g_notch.SetMedia(L""); SaveConfig(g_cfg); };
+    cb.onGetWorkerRamMB = []() { return g_wp.GetWorkerRamMB() + g_notch.GetWorkerRamMB(); };
     g_hub.Show(g_inst, &g_cfg, std::move(cb));
 }
 
@@ -163,7 +167,12 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
+    // Check worker mode BEFORE single-instance mutex so child workers can spawn
+    if (cmdLine && wcsstr(cmdLine, L"--media-worker") != nullptr) {
+        return RunMediaWorker(inst);
+    }
+
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"LiteShell_SingleInstance_Mutex");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (mutex) CloseHandle(mutex);
@@ -185,12 +194,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_trayHwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"LiteShell",
         WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
 
+    g_trayIcon = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(IDI_LITESHELL),
+        IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = g_trayHwnd;
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
     wcscpy_s(g_nid.szTip, L"LiteShell (Click for Mod Hub)");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
@@ -217,8 +228,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_taskbar.Shutdown();
 
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
+    if (g_trayIcon) DestroyIcon(g_trayIcon);
     DestroyWindow(g_trayHwnd);
-    ForceShutdownMFIfNeeded();
     CoUninitialize();
     if (mutex) CloseHandle(mutex);
     return 0;

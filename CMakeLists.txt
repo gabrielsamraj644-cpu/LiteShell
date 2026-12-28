@@ -12,6 +12,8 @@ add_executable(LiteShell WIN32
     src/media_lyrics.cpp
     src/notch_mod.cpp
     src/hub_window.cpp
+    src/media_worker.cpp
+    src/liteshell.rc
 )
 
 target_compile_definitions(LiteShell PRIVATE

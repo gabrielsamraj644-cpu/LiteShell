@@ -11,6 +11,7 @@ struct HubCallbacks {
     std::function<void()> onClearWallpaper;
     std::function<void()> onPickNotchMedia;
     std::function<void()> onClearNotchMedia;
+    std::function<double()> onGetWorkerRamMB;
 };
 
 class HubWindow {
@@ -36,6 +37,8 @@ private:
     HFONT m_font = nullptr;
     HFONT m_titleFont = nullptr;
     HBRUSH m_bgBrush = nullptr;
+    HICON m_iconBig = nullptr;
+    HICON m_iconSmall = nullptr;
 
     HWND m_chkTaskbar = nullptr;
     HWND m_chkCursor = nullptr;

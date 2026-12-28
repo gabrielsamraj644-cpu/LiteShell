@@ -1,4 +1,5 @@
 #include "hub_window.h"
+#include "resource.h"
 #include <dwmapi.h>
 #include <psapi.h>
 #include <shlwapi.h>
@@ -88,11 +89,22 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH, L"Segoe UI");
 
+    if (!m_iconBig) {
+        m_iconBig = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(IDI_LITESHELL),
+            IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    }
+    if (!m_iconSmall) {
+        m_iconSmall = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(IDI_LITESHELL),
+            IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    }
+
     WNDCLASSEXW wc{ sizeof(wc) };
     wc.lpfnWndProc = WndProc;
     wc.hInstance = inst;
     wc.hbrBackground = m_bgBrush;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = m_iconBig;
+    wc.hIconSm = m_iconSmall;
     wc.lpszClassName = L"LiteShellHub";
     RegisterClassExW(&wc);
 
@@ -102,6 +114,9 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
         CW_USEDEFAULT, CW_USEDEFAULT, S(510), S(515),
         nullptr, nullptr, inst, nullptr);
     if (!m_hwnd) return;
+
+    if (m_iconBig) SendMessageW(m_hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(m_iconBig));
+    if (m_iconSmall) SendMessageW(m_hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(m_iconSmall));
 
     BOOL dark = TRUE;
     DwmSetWindowAttribute(m_hwnd, 20, &dark, sizeof(dark));
@@ -123,8 +138,8 @@ void HubWindow::CreateControls() {
         return c;
     };
 
-    addCtrl(L"STATIC", L"LiteShell Mods", 0, 22, 16, 240, 28, 0, m_titleFont);
-    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 290, 22, 180, 22, 0, m_font);
+    addCtrl(L"STATIC", L"LiteShell Mods", 0, 22, 16, 215, 28, 0, m_titleFont);
+    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 245, 22, 225, 22, 0, m_font);
 
     m_chkTaskbar = addCtrl(L"BUTTON", L"Clear Transparent Taskbar", BS_AUTOCHECKBOX, 22, 58, 440, 24, IDC_TASKBAR, m_font);
     m_chkCursor  = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 22, 90, 440, 24, IDC_CURSOR, m_font);
@@ -142,7 +157,7 @@ void HubWindow::CreateControls() {
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Halo + Ripples"));
     addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 384, 158, 86, 26, IDC_CURSOR_TEST, m_font);
 
-    addCtrl(L"STATIC", L"4K Live Wallpaper (Hardware Decoded):", 0, 22, 202, 448, 20, 0, m_font);
+    addCtrl(L"STATIC", L"4K Live Wallpaper (Multi-Monitor, Hardware Decoded):", 0, 22, 202, 448, 20, 0, m_font);
     addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 22, 226, 140, 30, IDC_WP_PICK, m_font);
     addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 170, 226, 130, 30, IDC_WP_PAUSE, m_font);
     addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 226, 85, 30, IDC_WP_CLEAR, m_font);
@@ -194,9 +209,15 @@ void HubWindow::UpdateRamLabel() {
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     if (GetProcessMemoryInfo(GetCurrentProcess(),
         reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
-        double mb = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+        double mainMb = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+        double workerMb = m_cb.onGetWorkerRamMB ? m_cb.onGetWorkerRamMB() : 0.0;
         std::wostringstream oss;
-        oss << L"RAM: " << std::fixed << std::setprecision(1) << mb << L" MB";
+        oss << L"RAM: " << std::fixed << std::setprecision(1) << mainMb;
+        if (workerMb > 0.05) {
+            oss << L" + " << workerMb << L" MB";
+        } else {
+            oss << L" MB";
+        }
         SetWindowTextW(m_lblRam, oss.str().c_str());
     }
 }
@@ -210,6 +231,8 @@ void HubWindow::Close() {
     if (m_font) { DeleteObject(m_font); m_font = nullptr; }
     if (m_titleFont) { DeleteObject(m_titleFont); m_titleFont = nullptr; }
     if (m_bgBrush) { DeleteObject(m_bgBrush); m_bgBrush = nullptr; }
+    if (m_iconBig) { DestroyIcon(m_iconBig); m_iconBig = nullptr; }
+    if (m_iconSmall) { DestroyIcon(m_iconSmall); m_iconSmall = nullptr; }
     g_hub = nullptr;
 }
 
@@ -260,17 +283,20 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == IDC_WP_PICK && g_hub->m_cb.onPickWallpaper) {
             g_hub->m_cb.onPickWallpaper();
             g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
         } else if (id == IDC_WP_PAUSE && g_hub->m_cb.onTogglePauseWallpaper) {
             g_hub->m_cb.onTogglePauseWallpaper();
         } else if (id == IDC_WP_CLEAR && g_hub->m_cb.onClearWallpaper) {
             g_hub->m_cb.onClearWallpaper();
             g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
         } else if (id == IDC_NM_PICK && g_hub->m_cb.onPickNotchMedia) {
             g_hub->m_cb.onPickNotchMedia();
             g_hub->UpdateMediaLabels();
         } else if (id == IDC_NM_CLEAR && g_hub->m_cb.onClearNotchMedia) {
             g_hub->m_cb.onClearNotchMedia();
             g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
         }
         if (changed && g_hub->m_cb.onConfigChanged) g_hub->m_cb.onConfigChanged();
         return 0;

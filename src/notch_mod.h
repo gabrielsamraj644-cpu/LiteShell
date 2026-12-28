@@ -3,9 +3,6 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
-#include <d3d11.h>
-#include <mfapi.h>
-#include <mfmediaengine.h>
 #include <wrl/client.h>
 #include <deque>
 #include <string>
@@ -20,6 +17,7 @@ public:
     void SetEnabled(bool enabled);
     void SetMedia(const std::wstring& path);
     void SetPotatoMode(bool potato);
+    double GetWorkerRamMB() const;
     void Shutdown();
 
 private:
@@ -33,10 +31,12 @@ private:
     void UpdateDpi();
     void EnsureSurface(int pxW, int pxH);
     bool LoadGif(const std::wstring& path);
-    bool EnsureVideoEngine();
-    void ReleaseVideoEngine();
+    void ComputeVideoRect(int& vx, int& vy, int& vw, int& vh, int& vr) const;
+    bool EnsureVideoWorker();
+    void ReleaseVideoWorker();
     void ClearMedia();
     void UpdateVideoWindow();
+    void CollapseNotch();
     void OnClipboardUpdate();
     void CopyClipToSystem(size_t idx);
     void OnClick(float dipX, float dipY);
@@ -46,10 +46,11 @@ private:
     HINSTANCE m_inst = nullptr;
     MediaLyricsService* m_media = nullptr;
     HWND m_hwnd = nullptr;
-    HWND m_videoHwnd = nullptr;
     bool m_enabled = true;
     bool m_potatoMode = false;
     bool m_hovered = false;
+    bool m_trackingLeave = false;
+    bool m_hoverWatchTimer = false;
     int m_tab = 0;
 
     UINT m_dpi = 96;
@@ -78,10 +79,8 @@ private:
     std::wstring m_mediaPath;
     bool m_isVideo = false;
     bool m_videoReady = false;
-    bool m_mfAcquired = false;
-    Microsoft::WRL::ComPtr<ID3D11Device> m_d3d;
-    Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> m_dxgi;
-    Microsoft::WRL::ComPtr<IMFMediaEngine> m_engine;
+    HANDLE m_workerProc = nullptr;
+    HWND m_workerHwnd = nullptr;
 
     HDC m_memDC = nullptr;
     HBITMAP m_dib = nullptr;
