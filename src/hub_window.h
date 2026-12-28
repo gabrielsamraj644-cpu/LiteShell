@@ -54,4 +54,5 @@ private:
     HWND m_lblRam = nullptr;
     HWND m_lblWpFile = nullptr;
     HWND m_lblNmFile = nullptr;
+    HWND m_lblHint = nullptr;
 };

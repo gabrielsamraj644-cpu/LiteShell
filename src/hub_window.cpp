@@ -5,6 +5,7 @@
 #include <psapi.h>
 #include <shlwapi.h>
 #include <uxtheme.h>
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <sstream>
@@ -110,7 +111,7 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
     m_font = CreateFontW(-S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH, L"Segoe UI");
-    m_titleFont = CreateFontW(-S(20), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+    m_titleFont = CreateFontW(-S(19), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH, L"Segoe UI");
 
@@ -133,10 +134,22 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
     wc.lpszClassName = L"LiteShellHub";
     RegisterClassExW(&wc);
 
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT wr{ 0, 0, S(496), S(492) };
+    AdjustWindowRectExForDpi(&wr, style, FALSE, 0, dpi);
+    int winW = wr.right - wr.left;
+    int winH = wr.bottom - wr.top;
+
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int workW = work.right - work.left;
+    int workH = work.bottom - work.top;
+    int posX = work.left + std::max(0, (workW - winW) / 2);
+    int posY = work.top + std::max(0, (workH - winH) / 2);
+
     m_hwnd = CreateWindowExW(
         0, wc.lpszClassName, L"LiteShell Mod Hub",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(514), S(606),
+        style, posX, posY, winW, winH,
         nullptr, nullptr, inst, nullptr);
     if (!m_hwnd) return;
 
@@ -163,56 +176,56 @@ void HubWindow::CreateControls() {
         return c;
     };
 
-    addCtrl(L"STATIC", L"LiteShell Mods v2.0", 0, 22, 16, 225, 28, 0, m_titleFont);
-    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 250, 22, 224, 22, 0, m_font);
+    addCtrl(L"STATIC", L"LiteShell Mods v2.0.1", 0, 20, 14, 224, 26, 0, m_titleFont);
+    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 248, 18, 228, 20, 0, m_font);
 
     // Taskbar section
-    m_chkTaskbar = addCtrl(L"BUTTON", L"Styled Taskbar (Multi-Monitor)", BS_AUTOCHECKBOX, 22, 58, 255, 24, IDC_TASKBAR, m_font);
-    m_cmbTbStyle = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 284, 56, 190, 120, IDC_TB_STYLE, m_font);
+    m_chkTaskbar = addCtrl(L"BUTTON", L"Styled Taskbar (Multi-Monitor)", BS_AUTOCHECKBOX, 20, 48, 256, 22, IDC_TASKBAR, m_font);
+    m_cmbTbStyle = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 282, 46, 194, 120, IDC_TB_STYLE, m_font);
     SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Clear (Transparent)"));
     SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Blur"));
     SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Acrylic (Frosted)"));
 
     // Cursor FX section
-    m_chkCursor = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 22, 94, 448, 24, IDC_CURSOR, m_font);
+    m_chkCursor = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 20, 80, 456, 22, IDC_CURSOR, m_font);
 
-    addCtrl(L"STATIC", L"Blur Strength:", 0, 42, 130, 110, 22, 0, m_font);
-    m_cmbBlur = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 162, 126, 210, 140, IDC_BLUR, m_font);
+    addCtrl(L"STATIC", L"Blur Strength:", 0, 40, 110, 110, 20, 0, m_font);
+    m_cmbBlur = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 158, 107, 212, 140, IDC_BLUR, m_font);
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low"));
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Clean (Recommended)"));
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Strong"));
 
-    addCtrl(L"STATIC", L"Cursor Anim:", 0, 42, 166, 110, 22, 0, m_font);
-    m_cmbAnim = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 162, 162, 210, 140, IDC_ANIM, m_font);
+    addCtrl(L"STATIC", L"Cursor Anim:", 0, 40, 141, 110, 20, 0, m_font);
+    m_cmbAnim = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 158, 138, 212, 140, IDC_ANIM, m_font);
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Click Ripples"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Halo + Ripples"));
-    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 384, 162, 90, 26, IDC_CURSOR_TEST, m_font);
+    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 380, 138, 96, 24, IDC_CURSOR_TEST, m_font);
 
-    addCtrl(L"STATIC", L"Accent Colour:", 0, 42, 202, 110, 22, 0, m_font);
-    m_btnSwatch = addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 162, 199, 54, 26, IDC_ACCENT_SWATCH, m_font);
-    addCtrl(L"BUTTON", L"Choose Colour...", BS_PUSHBUTTON, 226, 199, 146, 26, IDC_ACCENT_PICK, m_font);
+    addCtrl(L"STATIC", L"Accent Colour:", 0, 40, 172, 110, 20, 0, m_font);
+    m_btnSwatch = addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 158, 169, 54, 24, IDC_ACCENT_SWATCH, m_font);
+    addCtrl(L"BUTTON", L"Choose Colour...", BS_PUSHBUTTON, 222, 169, 148, 24, IDC_ACCENT_PICK, m_font);
 
     // Wallpaper section
-    addCtrl(L"STATIC", L"4K Live Wallpaper (Multi-Monitor, Hardware Decoded):", 0, 22, 242, 452, 20, 0, m_font);
-    addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 22, 266, 140, 30, IDC_WP_PICK, m_font);
-    addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 170, 266, 130, 30, IDC_WP_PAUSE, m_font);
-    addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 266, 85, 30, IDC_WP_CLEAR, m_font);
-    m_lblWpFile = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 22, 302, 452, 20, 0, m_font);
+    addCtrl(L"STATIC", L"4K Live Wallpaper (Multi-Monitor, Hardware Decoded):", 0, 20, 206, 456, 18, 0, m_font);
+    addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 20, 228, 140, 28, IDC_WP_PICK, m_font);
+    addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 168, 228, 132, 28, IDC_WP_PAUSE, m_font);
+    addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 228, 86, 28, IDC_WP_CLEAR, m_font);
+    m_lblWpFile = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 20, 260, 456, 18, 0, m_font);
 
     // Dynamic Notch section
-    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Album Art + Lyrics + Clipboard + Media)", BS_AUTOCHECKBOX, 22, 334, 452, 24, IDC_NOTCH, m_font);
-    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 22, 364, 185, 30, IDC_NM_PICK, m_font);
-    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 215, 364, 145, 30, IDC_NM_CLEAR, m_font);
-    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 22, 400, 452, 20, 0, m_font);
+    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Album Art + Lyrics + Clipboard + Media)", BS_AUTOCHECKBOX, 20, 288, 456, 22, IDC_NOTCH, m_font);
+    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 20, 314, 186, 28, IDC_NM_PICK, m_font);
+    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 214, 314, 148, 28, IDC_NM_CLEAR, m_font);
+    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 20, 346, 456, 18, 0, m_font);
 
     // System toggles
-    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 22, 434, 452, 24, IDC_POTATO, m_font);
-    m_chkHotkeys   = addCtrl(L"BUTTON", L"Global Hotkeys (Ctrl+Alt: T / C / N / P / H)", BS_AUTOCHECKBOX, 22, 466, 452, 24, IDC_HOTKEYS, m_font);
-    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 22, 498, 452, 24, IDC_AUTOSTART, m_font);
+    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 20, 376, 456, 22, IDC_POTATO, m_font);
+    m_chkHotkeys   = addCtrl(L"BUTTON", L"Global Hotkeys (Ctrl+Alt: T / C / N / P / H)", BS_AUTOCHECKBOX, 20, 404, 456, 22, IDC_HOTKEYS, m_font);
+    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 20, 432, 456, 22, IDC_AUTOSTART, m_font);
 
-    addCtrl(L"STATIC", L"T: Taskbar  |  C: Cursor FX  |  N: Notch  |  P: Wallpaper  |  H: Hub",
-        SS_LEFT, 22, 534, 452, 20, 0, m_font);
+    m_lblHint = addCtrl(L"STATIC", L"T: Taskbar  |  C: Cursor FX  |  N: Notch  |  P: Wallpaper  |  H: Hub",
+        SS_LEFT, 20, 460, 456, 18, 0, m_font);
 
     SetWindowTheme(m_chkTaskbar, L"", L"");
     SetWindowTheme(m_chkCursor, L"", L"");
@@ -290,8 +303,7 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORBTN: {
         HDC dc = reinterpret_cast<HDC>(wp);
         HWND ctrl = reinterpret_cast<HWND>(lp);
-        int id = GetDlgCtrlID(ctrl);
-        bool isDim = (ctrl == g_hub->m_lblWpFile || ctrl == g_hub->m_lblNmFile || id == 0 && ctrl != g_hub->m_lblRam);
+        bool isDim = (ctrl == g_hub->m_lblWpFile || ctrl == g_hub->m_lblNmFile || ctrl == g_hub->m_lblHint);
         SetTextColor(dc, isDim ? DIM_COLOR : FG_COLOR);
         SetBkColor(dc, BG_COLOR);
         return reinterpret_cast<LRESULT>(g_hub->m_bgBrush);
