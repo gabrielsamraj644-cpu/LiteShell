@@ -25,6 +25,7 @@ private:
     void CreateControls();
     void UpdateRamLabel();
     void UpdateMediaLabels();
+    void PickAccentColor();
     bool IsAutoStartEnabled() const;
     void SetAutoStartEnabled(bool enabled);
 
@@ -41,11 +42,14 @@ private:
     HICON m_iconSmall = nullptr;
 
     HWND m_chkTaskbar = nullptr;
+    HWND m_cmbTbStyle = nullptr;
     HWND m_chkCursor = nullptr;
     HWND m_cmbBlur = nullptr;
     HWND m_cmbAnim = nullptr;
+    HWND m_btnSwatch = nullptr;
     HWND m_chkNotch = nullptr;
     HWND m_chkPotato = nullptr;
+    HWND m_chkHotkeys = nullptr;
     HWND m_chkAutoStart = nullptr;
     HWND m_lblRam = nullptr;
     HWND m_lblWpFile = nullptr;

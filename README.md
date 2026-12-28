@@ -1,38 +1,39 @@
-# LiteShell
+# LiteShell v2.0
 
-Lightweight, native C++20 desktop mods for Windows 10/11 — engineered for low RAM, **0.00% idle CPU**, and zero bloat. Ships as a single ~230 KB portable `.exe` with no runtime dependencies.
+Lightweight, native C++20 desktop mods for Windows 10/11 — engineered for low RAM, **0.00% idle CPU**, and zero runtime bloat. Ships as a single portable `.exe` or per-user installer.
 
 ## Features
 
-- **Clear Transparent Taskbar** — Cleanly strips the taskbar backdrop across primary and secondary displays, with automatic recovery after Explorer restarts (`TaskbarCreated`) and auto-hide reveals.
-- **Cursor Animation & Motion Blur Afterimage** — Lock-free `WH_MOUSE_LL` ring-buffer capture with double-render alpha extraction, tapered motion-blur ribbon, optional hover halo, click ripples, and a built-in **Test FX** preview. Sleeps completely to **0.00% CPU** when the mouse stops.
-- **Multi-Monitor 4K Live Wallpaper** — Hardware-decoded (`D3D11` / Media Foundation) desktop video host supporting multiple displays with **per-monitor fullscreen/maximized auto-pause** (drops to **0.00% CPU** when covered) and hot-plug recovery.
-- **Dynamic Notch** — DPI-aware top pill that expands on hover with three tabs:
-  - **Music & Synced Lyrics:** GSMTC playback controls (crisp vector icons) + automatic LRCLIB synced lyrics.
-  - **Clipboard History:** Captures recent text clips newest-first with one-click copy back.
+- **Styled Taskbar (Multi-Monitor)** — Live switch between **Clear**, **Blur**, and **Acrylic** backdrops across primary and secondary taskbars, with Win11 border suppression and Explorer restart recovery (`TaskbarCreated`).
+- **Cursor Animation & Motion Blur Afterimage** — Lock-free `WH_MOUSE_LL` ring buffer, double-render real-cursor alpha extraction, tapered motion-blur ribbon, hover halo, click ripples, customizable **accent colour**, and a **Test FX** button. Drops to **0.00% CPU** when idle.
+- **Multi-Monitor 4K Live Wallpaper** — Hardware-decoded (`D3D11` / Media Foundation) desktop video host with **per-monitor fullscreen/maximized auto-pause** and hot-plug recovery.
+- **Dynamic Notch** — DPI-aware top pill expanding on hover with three tabs:
+  - **Music:** GSMTC album art thumbnail, crisp vector transport controls, and automatic LRCLIB synced lyrics.
+  - **Clipboard:** Captures recent text clips newest-first with one-click copy back.
   - **GIF / Video:** Full WIC delta-frame composited animated GIFs and lazy-loaded video clips.
-- **Potato PC Mode & Auto-Start** — Optional 30 FPS animation cap, battery-saver auto-pause, and optional **Start with Windows** toggle in the Mod Hub.
+- **Global Hotkeys** — System-wide toggles (disable anytime in Mod Hub or tray):
+  | Shortcut | Action |
+  |---|---|
+  | `Ctrl + Alt + T` | Toggle Styled Taskbar |
+  | `Ctrl + Alt + C` | Toggle Cursor FX |
+  | `Ctrl + Alt + N` | Toggle Dynamic Notch |
+  | `Ctrl + Alt + P` | Pause / Resume Wallpaper |
+  | `Ctrl + Alt + H` | Open LiteShell Mod Hub |
+- **Potato PC Mode & Auto-Start** — Optional 30 FPS cap, battery-saver auto-pause, and **Start with Windows** toggle.
 
-## Architecture & Verified Footprint
+## Architecture & Footprint
 
-To keep the main shell process tiny, video decoding (`IMFMediaEngine` + `D3D11`) runs inside self-spawned `LiteShell.exe --media-worker` child processes bound to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+Video decoding (`IMFMediaEngine` + `D3D11`) runs inside self-spawned `LiteShell.exe --media-worker` child processes bound to a Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so `mfplat.dll` never loads into the main process.
 
-- **Main process (idle / post-teardown):** ~45–47 MB Working Set, ~69 MB Private, 9 threads, **0.00% CPU** (`mfplat.dll` never loads into the main process).
-- **100% RAM reclamation:** Closing the Notch video tab triggers a 4-second idle teardown that exits the worker process cleanly; clearing the wallpaper exits its worker immediately.
-- **Zero orphans:** Exiting from the tray or force-killing the main process reaps all media workers within 1 second.
+- **Main process (idle / post-teardown):** ~45–48 MB Working Set, ~69 MB Private, ~9 threads, **0.00% CPU**.
+- **True RAM reclamation:** Collapsing the Notch video tab exits its worker after 4 s; clearing the wallpaper exits its worker immediately.
+- **Zero orphans:** Tray exit or force-killing the main process reaps all workers within 1 second.
 
-## Building from Source
+## Build & Package
 
-**Requirements:** Windows 10/11 x64, Visual Studio 2022 (Desktop C++ workload), CMake 3.20+.
+**Requirements:** Windows 10/11 x64, Visual Studio 2022 (Desktop C++ workload), CMake 3.20+. Optional: Inno Setup 6 for `Setup.exe`.
 
 ```bat
 build.bat
-build.bat generates assets\liteshell.ico via scripts\make_icon.ps1 if missing, configures CMake for x64 Release, and outputs build\Release\LiteShell.exe.
-
-Packaging a Release
-PowerShell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1
-Outputs dist\LiteShell-v1.3.1-win64.zip and dist\SHA256SUMS.txt.
-
-Usage
-Run build\Release\LiteShell.exe. Left-click the tray icon to open the LiteShell Mod Hub, or right-click it for quick toggles and clean exit. Settings persist automatically across restarts.
+Package portable zip + checksums (+ Setup.exe if Inno Setup 6 is installed):PowerShellpowershell -NoProfile -ExecutionPolicy Bypass -File scripts\package_release.ps1
+Pushing any v* tag triggers .github/workflows/release.yml to build, package, and publish the GitHub Release automatically.

@@ -1,5 +1,6 @@
 #include "hub_window.h"
 #include "resource.h"
+#include <commdlg.h>
 #include <dwmapi.h>
 #include <psapi.h>
 #include <shlwapi.h>
@@ -16,12 +17,16 @@ constexpr wchar_t RUN_VAL[] = L"LiteShell";
 
 enum HubId {
     IDC_TASKBAR = 201,
+    IDC_TB_STYLE,
     IDC_CURSOR,
     IDC_BLUR,
     IDC_ANIM,
     IDC_CURSOR_TEST,
+    IDC_ACCENT_PICK,
+    IDC_ACCENT_SWATCH,
     IDC_NOTCH,
     IDC_POTATO,
+    IDC_HOTKEYS,
     IDC_AUTOSTART,
     IDC_WP_PICK,
     IDC_WP_PAUSE,
@@ -59,6 +64,26 @@ void HubWindow::SetAutoStartEnabled(bool enabled) {
         RegDeleteValueW(key, RUN_VAL);
     }
     RegCloseKey(key);
+}
+
+void HubWindow::PickAccentColor() {
+    if (!m_cfg) return;
+    static COLORREF customColors[16] = {
+        RGB(82, 190, 255), RGB(148, 120, 255), RGB(52, 211, 153), RGB(251, 191, 36),
+        RGB(251, 113, 133), RGB(236, 240, 246), RGB(56, 189, 248), RGB(192, 132, 252),
+        RGB(74, 222, 128), RGB(253, 186, 116), RGB(244, 114, 182), RGB(148, 163, 184),
+        RGB(14, 165, 233), RGB(124, 58, 237), RGB(16, 185, 129), RGB(225, 29, 72)
+    };
+    CHOOSECOLORW cc{ sizeof(cc) };
+    cc.hwndOwner = m_hwnd;
+    cc.rgbResult = m_cfg->accentColor;
+    cc.lpCustColors = customColors;
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (ChooseColorW(&cc)) {
+        m_cfg->accentColor = cc.rgbResult & 0x00FFFFFFu;
+        if (m_btnSwatch) InvalidateRect(m_btnSwatch, nullptr, TRUE);
+        if (m_cb.onConfigChanged) m_cb.onConfigChanged();
+    }
 }
 
 void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
@@ -111,7 +136,7 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
     m_hwnd = CreateWindowExW(
         0, wc.lpszClassName, L"LiteShell Mod Hub",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(510), S(515),
+        CW_USEDEFAULT, CW_USEDEFAULT, S(514), S(606),
         nullptr, nullptr, inst, nullptr);
     if (!m_hwnd) return;
 
@@ -138,43 +163,62 @@ void HubWindow::CreateControls() {
         return c;
     };
 
-    addCtrl(L"STATIC", L"LiteShell Mods", 0, 22, 16, 215, 28, 0, m_titleFont);
-    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 245, 22, 225, 22, 0, m_font);
+    addCtrl(L"STATIC", L"LiteShell Mods v2.0", 0, 22, 16, 225, 28, 0, m_titleFont);
+    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 250, 22, 224, 22, 0, m_font);
 
-    m_chkTaskbar = addCtrl(L"BUTTON", L"Clear Transparent Taskbar", BS_AUTOCHECKBOX, 22, 58, 440, 24, IDC_TASKBAR, m_font);
-    m_chkCursor  = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 22, 90, 440, 24, IDC_CURSOR, m_font);
+    // Taskbar section
+    m_chkTaskbar = addCtrl(L"BUTTON", L"Styled Taskbar (Multi-Monitor)", BS_AUTOCHECKBOX, 22, 58, 255, 24, IDC_TASKBAR, m_font);
+    m_cmbTbStyle = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 284, 56, 190, 120, IDC_TB_STYLE, m_font);
+    SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Clear (Transparent)"));
+    SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Blur"));
+    SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Acrylic (Frosted)"));
 
-    addCtrl(L"STATIC", L"Blur Strength:", 0, 42, 126, 110, 22, 0, m_font);
-    m_cmbBlur = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 162, 122, 210, 140, IDC_BLUR, m_font);
+    // Cursor FX section
+    m_chkCursor = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 22, 94, 448, 24, IDC_CURSOR, m_font);
+
+    addCtrl(L"STATIC", L"Blur Strength:", 0, 42, 130, 110, 22, 0, m_font);
+    m_cmbBlur = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 162, 126, 210, 140, IDC_BLUR, m_font);
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low"));
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Clean (Recommended)"));
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Strong"));
 
-    addCtrl(L"STATIC", L"Cursor Anim:", 0, 42, 162, 110, 22, 0, m_font);
-    m_cmbAnim = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 162, 158, 210, 140, IDC_ANIM, m_font);
+    addCtrl(L"STATIC", L"Cursor Anim:", 0, 42, 166, 110, 22, 0, m_font);
+    m_cmbAnim = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 162, 162, 210, 140, IDC_ANIM, m_font);
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Click Ripples"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Halo + Ripples"));
-    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 384, 158, 86, 26, IDC_CURSOR_TEST, m_font);
+    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 384, 162, 90, 26, IDC_CURSOR_TEST, m_font);
 
-    addCtrl(L"STATIC", L"4K Live Wallpaper (Multi-Monitor, Hardware Decoded):", 0, 22, 202, 448, 20, 0, m_font);
-    addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 22, 226, 140, 30, IDC_WP_PICK, m_font);
-    addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 170, 226, 130, 30, IDC_WP_PAUSE, m_font);
-    addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 226, 85, 30, IDC_WP_CLEAR, m_font);
-    m_lblWpFile = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 22, 260, 448, 20, 0, m_font);
+    addCtrl(L"STATIC", L"Accent Colour:", 0, 42, 202, 110, 22, 0, m_font);
+    m_btnSwatch = addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 162, 199, 54, 26, IDC_ACCENT_SWATCH, m_font);
+    addCtrl(L"BUTTON", L"Choose Colour...", BS_PUSHBUTTON, 226, 199, 146, 26, IDC_ACCENT_PICK, m_font);
 
-    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Lyrics + Music + Clipboard + Media)", BS_AUTOCHECKBOX, 22, 290, 448, 24, IDC_NOTCH, m_font);
-    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 22, 320, 185, 30, IDC_NM_PICK, m_font);
-    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 215, 320, 145, 30, IDC_NM_CLEAR, m_font);
-    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 22, 354, 448, 20, 0, m_font);
+    // Wallpaper section
+    addCtrl(L"STATIC", L"4K Live Wallpaper (Multi-Monitor, Hardware Decoded):", 0, 22, 242, 452, 20, 0, m_font);
+    addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 22, 266, 140, 30, IDC_WP_PICK, m_font);
+    addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 170, 266, 130, 30, IDC_WP_PAUSE, m_font);
+    addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 266, 85, 30, IDC_WP_CLEAR, m_font);
+    m_lblWpFile = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 22, 302, 452, 20, 0, m_font);
 
-    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 22, 386, 448, 24, IDC_POTATO, m_font);
-    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 22, 418, 448, 24, IDC_AUTOSTART, m_font);
+    // Dynamic Notch section
+    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Album Art + Lyrics + Clipboard + Media)", BS_AUTOCHECKBOX, 22, 334, 452, 24, IDC_NOTCH, m_font);
+    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 22, 364, 185, 30, IDC_NM_PICK, m_font);
+    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 215, 364, 145, 30, IDC_NM_CLEAR, m_font);
+    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 22, 400, 452, 20, 0, m_font);
+
+    // System toggles
+    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 22, 434, 452, 24, IDC_POTATO, m_font);
+    m_chkHotkeys   = addCtrl(L"BUTTON", L"Global Hotkeys (Ctrl+Alt: T / C / N / P / H)", BS_AUTOCHECKBOX, 22, 466, 452, 24, IDC_HOTKEYS, m_font);
+    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 22, 498, 452, 24, IDC_AUTOSTART, m_font);
+
+    addCtrl(L"STATIC", L"T: Taskbar  |  C: Cursor FX  |  N: Notch  |  P: Wallpaper  |  H: Hub",
+        SS_LEFT, 22, 534, 452, 20, 0, m_font);
 
     SetWindowTheme(m_chkTaskbar, L"", L"");
     SetWindowTheme(m_chkCursor, L"", L"");
     SetWindowTheme(m_chkNotch, L"", L"");
     SetWindowTheme(m_chkPotato, L"", L"");
+    SetWindowTheme(m_chkHotkeys, L"", L"");
     SetWindowTheme(m_chkAutoStart, L"", L"");
 }
 
@@ -195,11 +239,14 @@ void HubWindow::UpdateMediaLabels() {
 void HubWindow::SyncFromConfig() {
     if (!m_hwnd || !m_cfg) return;
     SendMessageW(m_chkTaskbar, BM_SETCHECK, m_cfg->clearTaskbar ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(m_cmbTbStyle, CB_SETCURSEL, static_cast<WPARAM>(m_cfg->taskbarStyle), 0);
     SendMessageW(m_chkCursor, BM_SETCHECK, m_cfg->cursorFx ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_cmbBlur, CB_SETCURSEL, static_cast<WPARAM>(m_cfg->blurStrength - 1), 0);
     SendMessageW(m_cmbAnim, CB_SETCURSEL, static_cast<WPARAM>(m_cfg->cursorAnim), 0);
+    if (m_btnSwatch) InvalidateRect(m_btnSwatch, nullptr, TRUE);
     SendMessageW(m_chkNotch, BM_SETCHECK, m_cfg->notchEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_chkPotato, BM_SETCHECK, m_cfg->potatoMode ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(m_chkHotkeys, BM_SETCHECK, m_cfg->hotkeysEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_chkAutoStart, BM_SETCHECK, IsAutoStartEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
     UpdateMediaLabels();
 }
@@ -243,10 +290,24 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORBTN: {
         HDC dc = reinterpret_cast<HDC>(wp);
         HWND ctrl = reinterpret_cast<HWND>(lp);
-        bool isDim = (ctrl == g_hub->m_lblWpFile || ctrl == g_hub->m_lblNmFile);
+        int id = GetDlgCtrlID(ctrl);
+        bool isDim = (ctrl == g_hub->m_lblWpFile || ctrl == g_hub->m_lblNmFile || id == 0 && ctrl != g_hub->m_lblRam);
         SetTextColor(dc, isDim ? DIM_COLOR : FG_COLOR);
         SetBkColor(dc, BG_COLOR);
         return reinterpret_cast<LRESULT>(g_hub->m_bgBrush);
+    }
+    case WM_DRAWITEM: {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        if (dis && dis->CtlID == IDC_ACCENT_SWATCH && g_hub->m_cfg) {
+            HBRUSH fill = CreateSolidBrush(g_hub->m_cfg->accentColor);
+            FillRect(dis->hDC, &dis->rcItem, fill);
+            DeleteObject(fill);
+            HBRUSH frame = CreateSolidBrush(RGB(190, 200, 215));
+            FrameRect(dis->hDC, &dis->rcItem, frame);
+            DeleteObject(frame);
+            return TRUE;
+        }
+        return FALSE;
     }
     case WM_TIMER:
         if (wp == RAM_TIMER) g_hub->UpdateRamLabel();
@@ -260,6 +321,9 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (id == IDC_TASKBAR && code == BN_CLICKED) {
             g_hub->m_cfg->clearTaskbar = SendMessageW(g_hub->m_chkTaskbar, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
+        } else if (id == IDC_TB_STYLE && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g_hub->m_cmbTbStyle, CB_GETCURSEL, 0, 0));
+            if (sel >= 0 && sel <= 2) { g_hub->m_cfg->taskbarStyle = sel; changed = true; }
         } else if (id == IDC_CURSOR && code == BN_CLICKED) {
             g_hub->m_cfg->cursorFx = SendMessageW(g_hub->m_chkCursor, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
@@ -271,11 +335,16 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (sel >= 0 && sel <= 2) { g_hub->m_cfg->cursorAnim = sel; changed = true; }
         } else if (id == IDC_CURSOR_TEST && code == BN_CLICKED && g_hub->m_cb.onTestCursorFx) {
             g_hub->m_cb.onTestCursorFx();
+        } else if ((id == IDC_ACCENT_PICK || id == IDC_ACCENT_SWATCH) && code == BN_CLICKED) {
+            g_hub->PickAccentColor();
         } else if (id == IDC_NOTCH && code == BN_CLICKED) {
             g_hub->m_cfg->notchEnabled = SendMessageW(g_hub->m_chkNotch, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
         } else if (id == IDC_POTATO && code == BN_CLICKED) {
             g_hub->m_cfg->potatoMode = SendMessageW(g_hub->m_chkPotato, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            changed = true;
+        } else if (id == IDC_HOTKEYS && code == BN_CLICKED) {
+            g_hub->m_cfg->hotkeysEnabled = SendMessageW(g_hub->m_chkHotkeys, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
         } else if (id == IDC_AUTOSTART && code == BN_CLICKED) {
             bool on = SendMessageW(g_hub->m_chkAutoStart, BM_GETCHECK, 0, 0) == BST_CHECKED;

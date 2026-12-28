@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.3.1",
+    [string]$Version = "2.0.0",
     [switch]$SkipBuild
 )
 
@@ -42,14 +42,44 @@ try {
     Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
     Remove-Item -Recurse -Force $stageDir
 
-    $exeHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sumLines = New-Object System.Collections.Generic.List[string]
     $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $exeHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sumLines.Add("$zipHash  $zipName")
+    $sumLines.Add("$exeHash  LiteShell.exe")
+
+    # Build Inno Setup installer automatically if ISCC.exe is installed
+    $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue)
+    if (-not $iscc) {
+        $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+        )
+        foreach ($c in $candidates) {
+            if ($c -and (Test-Path $c)) { $iscc = $c; break }
+        }
+    }
+
+    $issPath = Join-Path $root "installer\LiteShell.iss"
+    if ($iscc -and (Test-Path $issPath)) {
+        Write-Host "[LiteShell] Building Inno Setup installer via $iscc..."
+        & $iscc "/DMyAppVersion=$Version" $issPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+        }
+        $setupName = "LiteShell-v$Version-Setup.exe"
+        $setupPath = Join-Path $distDir $setupName
+        if (Test-Path $setupPath) {
+            $setupHash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumLines.Add("$setupHash  $setupName")
+            Write-Host "[LiteShell] Built $setupPath"
+        }
+    } else {
+        Write-Host "[LiteShell] Inno Setup (ISCC.exe) not found; skipped Setup.exe (portable zip ready)."
+    }
 
     $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
-    @(
-        "$zipHash  $zipName"
-        "$exeHash  LiteShell.exe"
-    ) | Set-Content -Path $sumsPath -Encoding ASCII
+    $sumLines | Set-Content -Path $sumsPath -Encoding ASCII
 
     $zipSizeKB = [Math]::Round((Get-Item $zipPath).Length / 1KB, 1)
     Write-Host "[LiteShell] Packaged $zipPath ($zipSizeKB KB)"

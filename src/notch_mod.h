@@ -4,19 +4,22 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <cstdint>
 #include <deque>
 #include <string>
 #include <vector>
 
 class MediaLyricsService;
+struct MediaSnapshot;
 
 class NotchMod {
 public:
     bool Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
-               const std::wstring& mediaPath, bool potatoMode);
+               const std::wstring& mediaPath, bool potatoMode, COLORREF accentColor);
     void SetEnabled(bool enabled);
     void SetMedia(const std::wstring& path);
     void SetPotatoMode(bool potato);
+    void SetAccentColor(COLORREF color);
     double GetWorkerRamMB() const;
     void Shutdown();
 
@@ -31,6 +34,7 @@ private:
     void UpdateDpi();
     void EnsureSurface(int pxW, int pxH);
     bool LoadGif(const std::wstring& path);
+    void UpdateAlbumArt(const MediaSnapshot& snap);
     void ComputeVideoRect(int& vx, int& vy, int& vw, int& vh, int& vr) const;
     bool EnsureVideoWorker();
     void ReleaseVideoWorker();
@@ -48,6 +52,7 @@ private:
     HWND m_hwnd = nullptr;
     bool m_enabled = true;
     bool m_potatoMode = false;
+    COLORREF m_accentColor = RGB(82, 190, 255);
     bool m_hovered = false;
     bool m_trackingLeave = false;
     bool m_hoverWatchTimer = false;
@@ -67,6 +72,11 @@ private:
     std::wstring m_lastRenderedText;
     bool m_lastPlaying = false;
     int m_lastProgBucket = -1;
+    uint64_t m_lastArtSig = 0;
+
+    uint64_t m_uploadedArtVersion = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> m_artBmp;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> m_artBrush;
 
     std::deque<std::wstring> m_clips;
     bool m_ignoreNextClip = false;

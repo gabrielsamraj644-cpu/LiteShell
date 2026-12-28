@@ -1,16 +1,11 @@
 #pragma once
-#include <windows.h>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
-
-struct LyricLine {
-    int64_t ms = 0;
-    std::wstring text;
-};
 
 struct MediaSnapshot {
     bool hasSession = false;
@@ -20,33 +15,38 @@ struct MediaSnapshot {
     std::wstring currentLyric;
     std::wstring nextLyric;
     double progress = 0.0;
+    uint64_t artVersion = 0;
+    std::vector<uint8_t> artBytes;
 };
 
 class MediaLyricsService {
 public:
     void Start();
     void Stop();
-    MediaSnapshot GetSnapshot();
+    MediaSnapshot GetSnapshot() const;
     void TogglePlayPause();
     void NextTrack();
     void PrevTrack();
 
 private:
-    enum class Cmd { None, Toggle, Next, Prev };
+    struct LyricLine {
+        double timeSec = 0.0;
+        std::wstring text;
+    };
 
     void WorkerLoop();
-    void FetchLyricsFor(const std::wstring& artist, const std::wstring& title);
-    void ParseLrc(const std::string& utf8Lrc);
+    std::vector<LyricLine> FetchSyncedLyrics(const std::wstring& title, const std::wstring& artist);
+
+    mutable std::mutex m_mtx;
+    MediaSnapshot m_snap;
 
     std::atomic<bool> m_running{ false };
-    std::atomic<int> m_pendingCmd{ 0 };
-    std::thread m_worker;
+    std::atomic<bool> m_stop{ false };
+    std::atomic<bool> m_cmdPlayPause{ false };
+    std::atomic<bool> m_cmdNext{ false };
+    std::atomic<bool> m_cmdPrev{ false };
 
-    std::mutex m_mtx;
-    MediaSnapshot m_snap;
-    std::wstring m_lastKey;
-    std::vector<LyricLine> m_lyrics;
-    int64_t m_posBaseMs = 0;
-    int64_t m_durMs = 0;
-    ULONGLONG m_posTick = 0;
+    std::mutex m_cvMtx;
+    std::condition_variable m_cv;
+    std::thread m_thread;
 };

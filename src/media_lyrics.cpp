@@ -1,70 +1,137 @@
 #include "media_lyrics.h"
-#include "config.h"
+#include <windows.h>
 #include <winhttp.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
+#include <winrt/Windows.Storage.Streams.h>
 #include <algorithm>
 #include <chrono>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
-
-using namespace winrt::Windows::Media::Control;
+#include <cstdio>
+#include <cwctype>
 
 namespace {
-std::string ToUtf8(const std::wstring& w) {
+using namespace winrt::Windows::Media::Control;
+using namespace winrt::Windows::Storage::Streams;
+
+std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
-    int sz = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
-    std::string out(sz > 0 ? sz - 1 : 0, '\0');
-    if (sz > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, out.data(), sz, nullptr, nullptr);
+    int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), len, nullptr, nullptr);
     return out;
 }
 
-std::wstring FromUtf8(const std::string& s) {
+std::wstring Utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
-    int sz = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring out(sz > 0 ? sz - 1 : 0, L'\0');
-    if (sz > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), sz);
+    int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring out(static_cast<size_t>(len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
 }
 
-std::string UrlEncode(const std::string& s) {
-    static const char hex[] = "0123456789ABCDEF";
-    std::string out;
-    for (unsigned char c : s) {
+std::wstring UrlEncodeUtf8(const std::wstring& w) {
+    std::string u8 = WideToUtf8(w);
+    std::wstring out;
+    out.reserve(u8.size() * 2);
+    static constexpr wchar_t HEX[] = L"0123456789ABCDEF";
+    for (unsigned char c : u8) {
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
             (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
+            out.push_back(static_cast<wchar_t>(c));
         } else {
-            out.push_back('%');
-            out.push_back(hex[(c >> 4) & 0xF]);
-            out.push_back(hex[c & 0xF]);
+            out.push_back(L'%');
+            out.push_back(HEX[(c >> 4) & 0xF]);
+            out.push_back(HEX[c & 0xF]);
         }
     }
     return out;
 }
 
-std::string ExtractJsonString(const std::string& json, const char* key) {
-    std::string pat = std::string("\"") + key + "\"";
-    auto p = json.find(pat);
-    if (p == std::string::npos) return {};
-    p = json.find(':', p + pat.size());
-    if (p == std::string::npos) return {};
-    while (p + 1 < json.size() && (json[p + 1] == ' ' || json[p + 1] == '\t')) ++p;
-    if (p + 1 >= json.size() || json[p + 1] != '"') return {};
-    p += 2;
+void AppendCodepointUtf8(std::string& dst, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        dst.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        dst.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        dst.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        dst.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        dst.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        dst.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        dst.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+uint32_t ParseHex4(const std::string& s, size_t pos, bool& ok) {
+    if (pos + 4 > s.size()) { ok = false; return 0; }
+    uint32_t val = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        char c = s[pos + i];
+        val <<= 4;
+        if (c >= '0' && c <= '9') val |= static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') val |= static_cast<uint32_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') val |= static_cast<uint32_t>(c - 'A' + 10);
+        else { ok = false; return 0; }
+    }
+    ok = true;
+    return val;
+}
+
+std::string ExtractSyncedLyricsJson(const std::string& json) {
+    const std::string key = "\"syncedLyrics\"";
+    size_t pos = json.find(key);
+    if (pos == std::string::npos) return {};
+    pos = json.find(':', pos + key.size());
+    if (pos == std::string::npos) return {};
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] != '"') return {};
+    ++pos;
+
     std::string out;
-    for (size_t i = p; i < json.size(); ++i) {
-        char c = json[i];
-        if (c == '\\' && i + 1 < json.size()) {
-            char n = json[++i];
-            if (n == 'n') out.push_back('\n');
-            else if (n == 'r') out.push_back('\r');
-            else if (n == 't') out.push_back('\t');
-            else if (n == '"' || n == '\\' || n == '/') out.push_back(n);
-        } else if (c == '"') {
-            break;
+    out.reserve(1024);
+    while (pos < json.size()) {
+        char c = json[pos++];
+        if (c == '"') break;
+        if (c == '\\' && pos < json.size()) {
+            char e = json[pos++];
+            switch (e) {
+            case '"':  out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/':  out.push_back('/'); break;
+            case 'b':  out.push_back('\b'); break;
+            case 'f':  out.push_back('\f'); break;
+            case 'n':  out.push_back('\n'); break;
+            case 'r':  out.push_back('\r'); break;
+            case 't':  out.push_back('\t'); break;
+            case 'u': {
+                bool ok = false;
+                uint32_t cp = ParseHex4(json, pos, ok);
+                if (!ok) break;
+                pos += 4;
+                if (cp >= 0xD800u && cp <= 0xDBFFu && pos + 6 <= json.size() &&
+                    json[pos] == '\\' && json[pos + 1] == 'u') {
+                    bool ok2 = false;
+                    uint32_t low = ParseHex4(json, pos + 2, ok2);
+                    if (ok2 && low >= 0xDC00u && low <= 0xDFFFu) {
+                        pos += 6;
+                        cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+                    }
+                }
+                AppendCodepointUtf8(out, cp);
+                break;
+            }
+            default: out.push_back(e); break;
+            }
         } else {
             out.push_back(c);
         }
@@ -72,209 +139,251 @@ std::string ExtractJsonString(const std::string& json, const char* key) {
     return out;
 }
 
-std::filesystem::path LyricsCacheFile(const std::wstring& key) {
-    std::wstring dir = GetAppDataDir() + L"\\lyrics";
-    CreateDirectoryW(dir.c_str(), nullptr);
-    size_t h = std::hash<std::wstring>{}(key);
-    return std::filesystem::path(dir) / (std::to_wstring(h) + L".lrc");
+std::wstring TrimWide(const std::wstring& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && iswspace(s[a])) ++a;
+    while (b > a && iswspace(s[b - 1])) --b;
+    return s.substr(a, b - a);
 }
 } // namespace
 
 void MediaLyricsService::Start() {
     if (m_running.exchange(true)) return;
-    m_worker = std::thread(&MediaLyricsService::WorkerLoop, this);
+    m_stop = false;
+    m_thread = std::thread([this]() { WorkerLoop(); });
 }
 
 void MediaLyricsService::Stop() {
-    m_running.store(false);
-    if (m_worker.joinable()) m_worker.join();
+    if (!m_running.exchange(false)) return;
+    m_stop = true;
+    m_cv.notify_all();
+    if (m_thread.joinable()) m_thread.join();
 }
 
-void MediaLyricsService::TogglePlayPause() { m_pendingCmd.store(static_cast<int>(Cmd::Toggle)); }
-void MediaLyricsService::NextTrack()       { m_pendingCmd.store(static_cast<int>(Cmd::Next)); }
-void MediaLyricsService::PrevTrack()       { m_pendingCmd.store(static_cast<int>(Cmd::Prev)); }
-
-MediaSnapshot MediaLyricsService::GetSnapshot() {
-    std::lock_guard<std::mutex> lk(m_mtx);
-    MediaSnapshot out = m_snap;
-    int64_t livePos = m_posBaseMs;
-    if (out.isPlaying && m_posTick > 0) {
-        livePos += static_cast<int64_t>(GetTickCount64() - m_posTick);
-    }
-    if (m_durMs > 0) {
-        out.progress = std::clamp(static_cast<double>(livePos) / static_cast<double>(m_durMs), 0.0, 1.0);
-    }
-    if (!m_lyrics.empty()) {
-        size_t idx = 0;
-        bool found = false;
-        for (size_t i = 0; i < m_lyrics.size(); ++i) {
-            if (m_lyrics[i].ms <= livePos) { idx = i; found = true; }
-            else break;
-        }
-        if (found) {
-            out.currentLyric = m_lyrics[idx].text;
-            if (idx + 1 < m_lyrics.size()) out.nextLyric = m_lyrics[idx + 1].text;
-        } else {
-            out.currentLyric = m_lyrics[0].text;
-        }
-    }
-    return out;
+MediaSnapshot MediaLyricsService::GetSnapshot() const {
+    std::lock_guard<std::mutex> lock(m_mtx);
+    return m_snap;
 }
 
-void MediaLyricsService::ParseLrc(const std::string& utf8Lrc) {
+void MediaLyricsService::TogglePlayPause() {
+    m_cmdPlayPause = true;
+    m_cv.notify_all();
+}
+
+void MediaLyricsService::NextTrack() {
+    m_cmdNext = true;
+    m_cv.notify_all();
+}
+
+void MediaLyricsService::PrevTrack() {
+    m_cmdPrev = true;
+    m_cv.notify_all();
+}
+
+std::vector<MediaLyricsService::LyricLine> MediaLyricsService::FetchSyncedLyrics(
+    const std::wstring& title, const std::wstring& artist) {
     std::vector<LyricLine> lines;
-    std::istringstream iss(utf8Lrc);
-    std::string raw;
-    while (std::getline(iss, raw)) {
-        if (raw.size() > 6 && raw[0] == '[') {
-            auto close = raw.find(']');
-            if (close != std::string::npos) {
-                std::string ts = raw.substr(1, close - 1);
-                int mm = 0, ss = 0, frac = 0;
-                char colon = 0, dot = 0;
-                std::istringstream tss(ts);
-                if (tss >> mm >> colon >> ss && colon == ':') {
-                    int64_t ms = (mm * 60 + ss) * 1000LL;
-                    if (tss >> dot >> frac && dot == '.') {
-                        ms += (frac < 100 ? frac * 10 : frac);
-                    }
-                    std::wstring txt = FromUtf8(raw.substr(close + 1));
-                    while (!txt.empty() && (txt.front() == L' ' || txt.front() == L'\t')) txt.erase(txt.begin());
-                    while (!txt.empty() && (txt.back() == L'\r' || txt.back() == L' ')) txt.pop_back();
-                    if (!txt.empty()) lines.push_back({ ms, txt });
-                }
-            }
-        }
+    if (title.empty()) return lines;
+
+    std::wstring path = L"/api/get?track_name=" + UrlEncodeUtf8(title);
+    if (!artist.empty()) {
+        path += L"&artist_name=" + UrlEncodeUtf8(artist);
     }
-    std::sort(lines.begin(), lines.end(), [](const auto& a, const auto& b) { return a.ms < b.ms; });
-    std::lock_guard<std::mutex> lk(m_mtx);
-    m_lyrics = std::move(lines);
-}
 
-void MediaLyricsService::FetchLyricsFor(const std::wstring& artist, const std::wstring& title) {
-    std::wstring key = artist + L"|" + title;
-    auto cache = LyricsCacheFile(key);
-    {
-        std::ifstream ifs(cache, std::ios::binary);
-        if (ifs.is_open()) {
-            std::string body((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            ParseLrc(body);
-            return;
-        }
-    }
-    if (title.empty()) return;
+    HINTERNET hSess = WinHttpOpen(L"LiteShell/2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSess) return lines;
+    WinHttpSetTimeouts(hSess, 3000, 3000, 3000, 3000);
 
-    std::string path = "/api/get?artist_name=" + UrlEncode(ToUtf8(artist)) +
-                       "&track_name=" + UrlEncode(ToUtf8(title));
-    std::wstring wpath = FromUtf8(path);
+    HINTERNET hConn = WinHttpConnect(hSess, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET hReq = hConn ? WinHttpOpenRequest(hConn, L"GET", path.c_str(), nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
 
-    HINTERNET hSession = WinHttpOpen(L"LiteShell/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
-    if (!hSession) return;
-    WinHttpSetTimeouts(hSession, 3000, 3000, 3000, 4000);
-    HINTERNET hConn = WinHttpConnect(hSession, L"lrclib.net", INTERNET_DEFAULT_HTTPS_PORT, 0);
-    if (!hConn) { WinHttpCloseHandle(hSession); return; }
-
-    HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", wpath.c_str(), nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     std::string body;
-    if (hReq && WinHttpSendRequest(hReq, nullptr, 0, nullptr, 0, 0, 0) &&
+    if (hReq && WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+            WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(hReq, nullptr)) {
-        DWORD status = 0, sz = sizeof(status);
+        DWORD status = 0, stSz = sizeof(status);
         WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            nullptr, &status, &sz, nullptr);
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &stSz, WINHTTP_NO_HEADER_INDEX);
         if (status == 200) {
             DWORD avail = 0;
             while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0 && body.size() < 262144) {
-                std::string chunk(avail, '\0');
+                size_t oldSz = body.size();
+                body.resize(oldSz + avail);
                 DWORD read = 0;
-                if (!WinHttpReadData(hReq, chunk.data(), avail, &read)) break;
-                body.append(chunk.data(), read);
+                if (WinHttpReadData(hReq, body.data() + oldSz, avail, &read)) {
+                    body.resize(oldSz + read);
+                } else {
+                    body.resize(oldSz);
+                    break;
+                }
+                if (m_stop) break;
             }
         }
     }
-    if (hReq) WinHttpCloseHandle(hReq);
-    WinHttpCloseHandle(hConn);
-    WinHttpCloseHandle(hSession);
 
-    if (body.empty()) return;
-    std::string synced = ExtractJsonString(body, "syncedLyrics");
-    if (!synced.empty()) {
-        std::ofstream ofs(cache, std::ios::binary);
-        if (ofs.is_open()) ofs.write(synced.data(), static_cast<std::streamsize>(synced.size()));
-        ParseLrc(synced);
-    } else {
-        std::string plain = ExtractJsonString(body, "plainLyrics");
-        if (!plain.empty()) {
-            std::istringstream iss(plain);
-            std::string first;
-            std::getline(iss, first);
-            std::lock_guard<std::mutex> lk(m_mtx);
-            m_lyrics = { { 0, FromUtf8(first) } };
+    if (hReq) WinHttpCloseHandle(hReq);
+    if (hConn) WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSess);
+
+    if (body.empty() || m_stop) return lines;
+    std::string lrcU8 = ExtractSyncedLyricsJson(body);
+    if (lrcU8.empty()) return lines;
+    std::wstring lrc = Utf8ToWide(lrcU8);
+
+    size_t start = 0;
+    while (start < lrc.size()) {
+        size_t nl = lrc.find(L'\n', start);
+        std::wstring row = (nl == std::wstring::npos) ? lrc.substr(start) : lrc.substr(start, nl - start);
+        start = (nl == std::wstring::npos) ? lrc.size() : nl + 1;
+        if (row.size() < 6 || row[0] != L'[' || !iswdigit(row[1])) continue;
+        size_t close = row.find(L']');
+        if (close == std::wstring::npos) continue;
+
+        std::wstring stamp = row.substr(1, close - 1);
+        int mins = 0;
+        double secs = 0.0;
+        if (swscanf_s(stamp.c_str(), L"%d:%lf", &mins, &secs) == 2 && mins >= 0 && secs >= 0.0) {
+            std::wstring txt = TrimWide(row.substr(close + 1));
+            if (!txt.empty()) {
+                lines.push_back({ static_cast<double>(mins) * 60.0 + secs, std::move(txt) });
+            }
         }
     }
+
+    std::sort(lines.begin(), lines.end(), [](const LyricLine& a, const LyricLine& b) {
+        return a.timeSec < b.timeSec;
+    });
+    return lines;
 }
 
 void MediaLyricsService::WorkerLoop() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
-    GlobalSystemMediaTransportControlsSessionManager mgr{ nullptr };
 
-    while (m_running.load()) {
+    GlobalSystemMediaTransportControlsSessionManager mgr{ nullptr };
+    std::wstring lastTrackKey;
+    std::vector<LyricLine> cachedLyrics;
+    std::vector<uint8_t> cachedArt;
+    uint64_t artVersion = 0;
+
+    while (!m_stop) {
         try {
             if (!mgr) {
                 mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
             }
-            auto session = mgr ? mgr.GetCurrentSession() : nullptr;
 
-            int cmdVal = m_pendingCmd.exchange(0);
-            if (session && cmdVal != 0) {
-                auto cmd = static_cast<Cmd>(cmdVal);
-                if (cmd == Cmd::Toggle) session.TryTogglePlayPauseAsync().get();
-                else if (cmd == Cmd::Next) session.TrySkipNextAsync().get();
-                else if (cmd == Cmd::Prev) session.TrySkipPreviousAsync().get();
-            }
+            GlobalSystemMediaTransportControlsSession session = mgr ? mgr.GetCurrentSession() : nullptr;
 
             if (session) {
+                if (m_cmdPlayPause.exchange(false)) session.TryTogglePlayPauseAsync().get();
+                if (m_cmdNext.exchange(false))      session.TrySkipNextAsync().get();
+                if (m_cmdPrev.exchange(false))      session.TrySkipPreviousAsync().get();
+            } else {
+                m_cmdPlayPause = false;
+                m_cmdNext = false;
+                m_cmdPrev = false;
+            }
+
+            MediaSnapshot nextSnap;
+            if (session) {
+                nextSnap.hasSession = true;
+                auto pb = session.GetPlaybackInfo();
+                nextSnap.isPlaying = (pb.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+
                 auto props = session.TryGetMediaPropertiesAsync().get();
-                auto pinfo = session.GetPlaybackInfo();
-                auto tl = session.GetTimelineProperties();
+                if (props) {
+                    nextSnap.title  = props.Title().c_str();
+                    nextSnap.artist = props.Artist().c_str();
+                }
 
-                std::wstring title = props ? std::wstring(props.Title().c_str()) : L"";
-                std::wstring artist = props ? std::wstring(props.Artist().c_str()) : L"";
-                bool playing = pinfo &&
-                    pinfo.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-                int64_t posMs = std::chrono::duration_cast<std::chrono::milliseconds>(tl.Position()).count();
-                int64_t durMs = std::chrono::duration_cast<std::chrono::milliseconds>(tl.EndTime() - tl.StartTime()).count();
+                std::wstring key = nextSnap.title + L"|" + nextSnap.artist;
+                if (key != lastTrackKey) {
+                    lastTrackKey = key;
+                    cachedArt.clear();
+                    cachedLyrics.clear();
 
-                std::wstring key = artist + L"|" + title;
-                bool changed = false;
-                {
-                    std::lock_guard<std::mutex> lk(m_mtx);
-                    m_snap.hasSession = true;
-                    m_snap.isPlaying = playing;
-                    m_snap.title = title;
-                    m_snap.artist = artist;
-                    m_posBaseMs = posMs;
-                    m_durMs = durMs;
-                    m_posTick = GetTickCount64();
-                    if (key != m_lastKey) {
-                        m_lastKey = key;
-                        m_lyrics.clear();
-                        m_snap.currentLyric.clear();
-                        m_snap.nextLyric.clear();
-                        changed = true;
+                    if (props && props.Thumbnail()) {
+                        try {
+                            auto stream = props.Thumbnail().OpenReadAsync().get();
+                            uint64_t sz64 = stream.Size();
+                            if (sz64 > 0 && sz64 <= 4ULL * 1024ULL * 1024ULL) {
+                                uint32_t sz = static_cast<uint32_t>(sz64);
+                                DataReader reader(stream.GetInputStreamAt(0));
+                                uint32_t loaded = reader.LoadAsync(sz).get();
+                                if (loaded > 0) {
+                                    cachedArt.resize(loaded);
+                                    reader.ReadBytes(winrt::array_view<uint8_t>(
+                                        cachedArt.data(), cachedArt.data() + cachedArt.size()));
+                                }
+                                reader.Close();
+                            }
+                            stream.Close();
+                        } catch (...) {
+                            cachedArt.clear();
+                        }
+                    }
+                    ++artVersion;
+
+                    if (!nextSnap.title.empty() && !m_stop) {
+                        cachedLyrics = FetchSyncedLyrics(nextSnap.title, nextSnap.artist);
                     }
                 }
-                if (changed) FetchLyricsFor(artist, title);
+
+                auto tl = session.GetTimelineProperties();
+                double startSec = std::chrono::duration<double>(tl.StartTime()).count();
+                double endSec   = std::chrono::duration<double>(tl.EndTime()).count();
+                double durSec   = std::max(0.0, endSec - startSec);
+                double posSec   = std::chrono::duration<double>(tl.Position()).count() - startSec;
+
+                if (nextSnap.isPlaying && tl.LastUpdatedTime().time_since_epoch().count() > 0) {
+                    double elapsed = std::chrono::duration<double>(winrt::clock::now() - tl.LastUpdatedTime()).count();
+                    if (elapsed > 0.0 && elapsed < 3600.0) posSec += elapsed;
+                }
+                if (durSec > 0.0) {
+                    posSec = std::clamp(posSec, 0.0, durSec);
+                    nextSnap.progress = posSec / durSec;
+                }
+
+                if (!cachedLyrics.empty()) {
+                    size_t match = static_cast<size_t>(-1);
+                    for (size_t i = 0; i < cachedLyrics.size(); ++i) {
+                        if (cachedLyrics[i].timeSec <= posSec + 0.15) match = i;
+                        else break;
+                    }
+                    if (match != static_cast<size_t>(-1)) {
+                        nextSnap.currentLyric = cachedLyrics[match].text;
+                        if (match + 1 < cachedLyrics.size()) {
+                            nextSnap.nextLyric = cachedLyrics[match + 1].text;
+                        }
+                    }
+                }
+
+                nextSnap.artVersion = artVersion;
+                nextSnap.artBytes = cachedArt;
+            } else if (!lastTrackKey.empty()) {
+                lastTrackKey.clear();
+                cachedLyrics.clear();
+                cachedArt.clear();
+                ++artVersion;
+                nextSnap.artVersion = artVersion;
             } else {
-                std::lock_guard<std::mutex> lk(m_mtx);
-                m_snap = {};
-                m_lastKey.clear();
-                m_lyrics.clear();
+                nextSnap.artVersion = artVersion;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(m_mtx);
+                m_snap = std::move(nextSnap);
             }
         } catch (...) {
             mgr = nullptr;
         }
-        for (int i = 0; i < 8 && m_running.load(); ++i) Sleep(100);
+
+        std::unique_lock<std::mutex> cvLock(m_cvMtx);
+        m_cv.wait_for(cvLock, std::chrono::milliseconds(500), [this]() {
+            return m_stop.load() || m_cmdPlayPause.load() || m_cmdNext.load() || m_cmdPrev.load();
+        });
     }
+
     winrt::uninit_apartment();
 }

@@ -3,16 +3,18 @@
 
 class TaskbarMod {
 public:
-    void Start(bool enabled);
+    bool Start(bool enabled, int style);
     void SetEnabled(bool enabled);
+    void SetStyle(int style); // 0 = Clear, 1 = Blur, 2 = Acrylic
     void ApplyNow();
     void Shutdown();
 
 private:
-    static void CALLBACK WinEventProc(
-        HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+    static LRESULT CALLBACK TimerWndProc(HWND, UINT, WPARAM, LPARAM);
+    static BOOL CALLBACK EnumTaskbarProc(HWND, LPARAM);
+    void ApplyToWindow(HWND hwnd, bool active) const;
 
-    bool m_enabled = false;
-    HWINEVENTHOOK m_fgHook = nullptr;
-    HWINEVENTHOOK m_showHook = nullptr;
+    HWND m_timerHwnd = nullptr;
+    bool m_enabled = true;
+    int m_style = 0;
 };

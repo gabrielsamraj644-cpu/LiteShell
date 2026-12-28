@@ -14,9 +14,21 @@
 
 namespace {
 constexpr UINT WM_TRAY = WM_APP + 1;
+
+enum HotkeyId {
+    HK_TASKBAR = 1,
+    HK_CURSOR,
+    HK_NOTCH,
+    HK_WP_PAUSE,
+    HK_HUB
+};
+
 enum MenuId {
     ID_OPEN_HUB = 100,
     ID_TASKBAR,
+    ID_TB_CLEAR,
+    ID_TB_BLUR,
+    ID_TB_ACRYLIC,
     ID_CURSOR_FX,
     ID_BLUR_LOW,
     ID_BLUR_CLEAN,
@@ -28,6 +40,7 @@ enum MenuId {
     ID_NOTCH_MEDIA,
     ID_NOTCH_CLEAR,
     ID_POTATO,
+    ID_HOTKEYS,
     ID_EXIT
 };
 
@@ -44,6 +57,26 @@ NotchMod g_notch;
 HubWindow g_hub;
 NOTIFYICONDATAW g_nid{};
 
+void UnregisterAllHotkeys() {
+    if (!g_trayHwnd) return;
+    UnregisterHotKey(g_trayHwnd, HK_TASKBAR);
+    UnregisterHotKey(g_trayHwnd, HK_CURSOR);
+    UnregisterHotKey(g_trayHwnd, HK_NOTCH);
+    UnregisterHotKey(g_trayHwnd, HK_WP_PAUSE);
+    UnregisterHotKey(g_trayHwnd, HK_HUB);
+}
+
+void UpdateHotkeys() {
+    UnregisterAllHotkeys();
+    if (!g_trayHwnd || !g_cfg.hotkeysEnabled) return;
+    const UINT mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+    RegisterHotKey(g_trayHwnd, HK_TASKBAR,  mods, 'T');
+    RegisterHotKey(g_trayHwnd, HK_CURSOR,   mods, 'C');
+    RegisterHotKey(g_trayHwnd, HK_NOTCH,    mods, 'N');
+    RegisterHotKey(g_trayHwnd, HK_WP_PAUSE, mods, 'P');
+    RegisterHotKey(g_trayHwnd, HK_HUB,      mods, 'H');
+}
+
 std::wstring PickFile(HWND owner, const wchar_t* filter) {
     wchar_t file[MAX_PATH]{};
     OPENFILENAMEW ofn{ sizeof(ofn) };
@@ -57,14 +90,18 @@ std::wstring PickFile(HWND owner, const wchar_t* filter) {
 }
 
 void ApplyAllConfig() {
+    g_taskbar.SetStyle(g_cfg.taskbarStyle);
     g_taskbar.SetEnabled(g_cfg.clearTaskbar);
     g_cursor.SetEnabled(g_cfg.cursorFx);
     g_cursor.SetBlurStrength(g_cfg.blurStrength);
     g_cursor.SetAnimStyle(g_cfg.cursorAnim);
     g_cursor.SetPotatoMode(g_cfg.potatoMode);
+    g_cursor.SetAccentColor(g_cfg.accentColor);
     g_wp.SetPotatoMode(g_cfg.potatoMode);
     g_notch.SetEnabled(g_cfg.notchEnabled);
     g_notch.SetPotatoMode(g_cfg.potatoMode);
+    g_notch.SetAccentColor(g_cfg.accentColor);
+    UpdateHotkeys();
     SaveConfig(g_cfg);
 }
 
@@ -91,7 +128,10 @@ void ShowTrayMenu(HWND hwnd) {
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, ID_OPEN_HUB, L"Open LiteShell Mod Hub...");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g_cfg.clearTaskbar ? MF_CHECKED : 0), ID_TASKBAR, L"Clear Taskbar");
+    AppendMenuW(m, MF_STRING | (g_cfg.clearTaskbar ? MF_CHECKED : 0), ID_TASKBAR, L"Styled Taskbar");
+    AppendMenuW(m, MF_STRING | (g_cfg.taskbarStyle == 0 ? MF_CHECKED : 0), ID_TB_CLEAR, L"  Style: Clear");
+    AppendMenuW(m, MF_STRING | (g_cfg.taskbarStyle == 1 ? MF_CHECKED : 0), ID_TB_BLUR, L"  Style: Blur");
+    AppendMenuW(m, MF_STRING | (g_cfg.taskbarStyle == 2 ? MF_CHECKED : 0), ID_TB_ACRYLIC, L"  Style: Acrylic");
     AppendMenuW(m, MF_STRING | (g_cfg.cursorFx ? MF_CHECKED : 0), ID_CURSOR_FX, L"Cursor Animation && Blur");
     AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 1 ? MF_CHECKED : 0), ID_BLUR_LOW, L"  Blur: Low");
     AppendMenuW(m, MF_STRING | (g_cfg.blurStrength == 2 ? MF_CHECKED : 0), ID_BLUR_CLEAN, L"  Blur: Clean");
@@ -105,6 +145,7 @@ void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(m, MF_STRING, ID_NOTCH_MEDIA, L"Set Notch GIF / Video...");
     AppendMenuW(m, MF_STRING, ID_NOTCH_CLEAR, L"Clear Notch Media");
     AppendMenuW(m, MF_STRING | (g_cfg.potatoMode ? MF_CHECKED : 0), ID_POTATO, L"Potato PC Mode");
+    AppendMenuW(m, MF_STRING | (g_cfg.hotkeysEnabled ? MF_CHECKED : 0), ID_HOTKEYS, L"Global Hotkeys");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit LiteShell");
 
@@ -121,6 +162,19 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_taskbar.ApplyNow();
         return 0;
     }
+    if (msg == WM_HOTKEY) {
+        switch (static_cast<int>(wp)) {
+        case HK_TASKBAR:  g_cfg.clearTaskbar = !g_cfg.clearTaskbar; break;
+        case HK_CURSOR:   g_cfg.cursorFx = !g_cfg.cursorFx; break;
+        case HK_NOTCH:    g_cfg.notchEnabled = !g_cfg.notchEnabled; break;
+        case HK_WP_PAUSE: g_wp.ToggleManualPause(); return 0;
+        case HK_HUB:      OpenModHub(); return 0;
+        default:          return 0;
+        }
+        ApplyAllConfig();
+        g_hub.SyncFromConfig();
+        return 0;
+    }
     if (msg == WM_TRAY) {
         if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
             OpenModHub();
@@ -135,9 +189,12 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         switch (LOWORD(wp)) {
         case ID_OPEN_HUB: OpenModHub(); return 0;
         case ID_TASKBAR:  g_cfg.clearTaskbar = !g_cfg.clearTaskbar; break;
-        case ID_CURSOR_FX: g_cfg.cursorFx = !g_cfg.cursorFx; break;
-        case ID_BLUR_LOW: g_cfg.blurStrength = 1; break;
-        case ID_BLUR_CLEAN: g_cfg.blurStrength = 2; break;
+        case ID_TB_CLEAR:   g_cfg.taskbarStyle = 0; g_cfg.clearTaskbar = true; break;
+        case ID_TB_BLUR:    g_cfg.taskbarStyle = 1; g_cfg.clearTaskbar = true; break;
+        case ID_TB_ACRYLIC: g_cfg.taskbarStyle = 2; g_cfg.clearTaskbar = true; break;
+        case ID_CURSOR_FX:  g_cfg.cursorFx = !g_cfg.cursorFx; break;
+        case ID_BLUR_LOW:    g_cfg.blurStrength = 1; break;
+        case ID_BLUR_CLEAN:  g_cfg.blurStrength = 2; break;
         case ID_BLUR_STRONG: g_cfg.blurStrength = 3; break;
         case ID_WP_SET: {
             auto p = PickFile(hwnd, L"Video Files\0*.mp4;*.mkv;*.webm;*.mov;*.wmv\0All Files\0*.*\0");
@@ -153,7 +210,8 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case ID_NOTCH_CLEAR: g_cfg.notchMediaPath.clear(); g_notch.SetMedia(L""); break;
-        case ID_POTATO: g_cfg.potatoMode = !g_cfg.potatoMode; break;
+        case ID_POTATO:  g_cfg.potatoMode = !g_cfg.potatoMode; break;
+        case ID_HOTKEYS: g_cfg.hotkeysEnabled = !g_cfg.hotkeysEnabled; break;
         case ID_EXIT:
             SaveConfig(g_cfg);
             PostQuitMessage(0);
@@ -168,7 +226,6 @@ LRESULT CALLBACK TrayProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
-    // Check worker mode BEFORE single-instance mutex so child workers can spawn
     if (cmdLine && wcsstr(cmdLine, L"--media-worker") != nullptr) {
         return RunMediaWorker(inst);
     }
@@ -202,14 +259,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, L"LiteShell (Click for Mod Hub)");
+    wcscpy_s(g_nid.szTip, L"LiteShell v2.0 (Click for Mod Hub)");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
-    g_taskbar.Start(g_cfg.clearTaskbar);
-    g_cursor.Start(inst, g_cfg.cursorFx, g_cfg.blurStrength, g_cfg.cursorAnim, g_cfg.potatoMode);
+    g_taskbar.Start(g_cfg.clearTaskbar, g_cfg.taskbarStyle);
+    g_cursor.Start(inst, g_cfg.cursorFx, g_cfg.blurStrength, g_cfg.cursorAnim,
+                   g_cfg.potatoMode, g_cfg.accentColor);
     g_wp.Start(inst, g_cfg.wallpaperPath, g_cfg.potatoMode);
     g_media.Start();
-    g_notch.Start(inst, &g_media, g_cfg.notchEnabled, g_cfg.notchMediaPath, g_cfg.potatoMode);
+    g_notch.Start(inst, &g_media, g_cfg.notchEnabled, g_cfg.notchMediaPath,
+                  g_cfg.potatoMode, g_cfg.accentColor);
+    UpdateHotkeys();
 
     OpenModHub();
 
@@ -220,6 +280,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     }
 
     SaveConfig(g_cfg);
+    UnregisterAllHotkeys();
     g_hub.Close();
     g_notch.Shutdown();
     g_media.Stop();

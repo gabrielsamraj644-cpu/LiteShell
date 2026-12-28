@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
-#include <iomanip>
 #include <sstream>
 
 namespace {
@@ -16,6 +15,7 @@ constexpr float EXPANDED_W  = 440.0f;
 constexpr float EXPANDED_H  = 158.0f;
 constexpr float VID_DIP_W   = 176.0f;
 constexpr float VID_DIP_H   = 88.0f;
+constexpr float ART_DIP_SZ  = 54.0f;
 
 constexpr UINT_PTR TIMER_ANIM        = 1;
 constexpr UINT_PTR TIMER_POLL        = 2;
@@ -24,6 +24,14 @@ constexpr UINT_PTR TIMER_VID_RELEASE = 4;
 constexpr UINT_PTR TIMER_HOVER_CHECK = 5;
 
 NotchMod* g_notch = nullptr;
+
+D2D1_COLOR_F AccentToD2D(COLORREF c) {
+    return D2D1::ColorF(
+        static_cast<float>(GetRValue(c)) / 255.0f,
+        static_cast<float>(GetGValue(c)) / 255.0f,
+        static_cast<float>(GetBValue(c)) / 255.0f,
+        0.96f);
+}
 
 bool EndsWithNoCase(const std::wstring& s, const wchar_t* suf) {
     size_t sl = s.size(), fl = wcslen(suf);
@@ -58,6 +66,7 @@ void NotchMod::UpdateDpi() {
     if (m_dpi == 0) m_dpi = 96;
     m_scale = static_cast<float>(m_dpi) / 96.0f;
     if (m_rt) m_rt->SetDpi(static_cast<float>(m_dpi), static_cast<float>(m_dpi));
+    m_uploadedArtVersion = static_cast<uint64_t>(-1);
     EnsureSurface(
         static_cast<int>(std::ceil(480.0f * m_scale)),
         static_cast<int>(std::ceil(190.0f * m_scale)));
@@ -85,12 +94,13 @@ void NotchMod::EnsureSurface(int pxW, int pxH) {
 }
 
 bool NotchMod::Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
-                     const std::wstring& mediaPath, bool potatoMode) {
+                     const std::wstring& mediaPath, bool potatoMode, COLORREF accentColor) {
     g_notch = this;
     m_inst = inst;
     m_media = media;
     m_enabled = enabled;
     m_potatoMode = potatoMode;
+    m_accentColor = accentColor & 0x00FFFFFFu;
 
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, m_d2dFactory.GetAddressOf()))) return false;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
@@ -104,7 +114,7 @@ bool NotchMod::Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
     m_rt->CreateSolidColorBrush(D2D1::ColorF(0.05f, 0.06f, 0.09f, 0.93f), m_bgBrush.GetAddressOf());
     m_rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.97f), m_fgBrush.GetAddressOf());
     m_rt->CreateSolidColorBrush(D2D1::ColorF(0.70f, 0.74f, 0.80f, 0.88f), m_dimBrush.GetAddressOf());
-    m_rt->CreateSolidColorBrush(D2D1::ColorF(0.32f, 0.74f, 1.0f, 0.96f), m_accBrush.GetAddressOf());
+    m_rt->CreateSolidColorBrush(AccentToD2D(m_accentColor), m_accBrush.GetAddressOf());
 
     m_dwFactory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.5f, L"en-in", m_fontTitle.GetAddressOf());
@@ -157,8 +167,74 @@ void NotchMod::SetPotatoMode(bool potato) {
     m_potatoMode = potato;
 }
 
+void NotchMod::SetAccentColor(COLORREF color) {
+    m_accentColor = color & 0x00FFFFFFu;
+    if (m_accBrush) m_accBrush->SetColor(AccentToD2D(m_accentColor));
+    Render(true);
+}
+
 double NotchMod::GetWorkerRamMB() const {
     return WorkerIpc::GetProcessWorkingSetMB(m_workerProc);
+}
+
+void NotchMod::UpdateAlbumArt(const MediaSnapshot& snap) {
+    if (snap.artVersion == m_uploadedArtVersion) return;
+    m_uploadedArtVersion = snap.artVersion;
+    m_artBmp.Reset();
+    m_artBrush.Reset();
+    if (snap.artBytes.empty() || !m_rt) return;
+
+    Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(wic.GetAddressOf())))) return;
+
+    Microsoft::WRL::ComPtr<IWICStream> stream;
+    if (FAILED(wic->CreateStream(stream.GetAddressOf()))) return;
+    if (FAILED(stream->InitializeFromMemory(
+        const_cast<BYTE*>(snap.artBytes.data()),
+        static_cast<DWORD>(snap.artBytes.size())))) return;
+
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> dec;
+    if (FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr,
+        WICDecodeMetadataCacheOnLoad, dec.GetAddressOf()))) return;
+
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(dec->GetFrame(0, frame.GetAddressOf()))) return;
+
+    UINT fw = 0, fh = 0;
+    if (FAILED(frame->GetSize(&fw, &fh)) || fw == 0 || fh == 0) return;
+
+    // Aspect-preserving center square crop
+    UINT side = std::min(fw, fh);
+    WICRect crop{ static_cast<INT>((fw - side) / 2), static_cast<INT>((fh - side) / 2),
+                  static_cast<INT>(side), static_cast<INT>(side) };
+
+    Microsoft::WRL::ComPtr<IWICBitmapClipper> clipper;
+    if (FAILED(wic->CreateBitmapClipper(clipper.GetAddressOf()))) return;
+    if (FAILED(clipper->Initialize(frame.Get(), &crop))) return;
+
+    UINT targetPx = std::max(32u, static_cast<UINT>(std::lround(ART_DIP_SZ * m_scale)));
+    Microsoft::WRL::ComPtr<IWICBitmapScaler> scaler;
+    if (FAILED(wic->CreateBitmapScaler(scaler.GetAddressOf()))) return;
+    if (FAILED(scaler->Initialize(clipper.Get(), targetPx, targetPx, WICBitmapInterpolationModeHighQualityCubic))) return;
+
+    Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+    if (FAILED(wic->CreateFormatConverter(conv.GetAddressOf()))) return;
+    if (FAILED(conv->Initialize(scaler.Get(), GUID_WICPixelFormat32bppPBGRA,
+        WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return;
+
+    std::vector<BYTE> px(static_cast<size_t>(targetPx) * targetPx * 4);
+    if (FAILED(conv->CopyPixels(nullptr, targetPx * 4, static_cast<UINT>(px.size()), px.data()))) return;
+
+    D2D1_BITMAP_PROPERTIES bp = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        static_cast<float>(m_dpi), static_cast<float>(m_dpi));
+    if (SUCCEEDED(m_rt->CreateBitmap(D2D1::SizeU(targetPx, targetPx),
+            px.data(), targetPx * 4, &bp, m_artBmp.GetAddressOf()))) {
+        D2D1_BITMAP_BRUSH_PROPERTIES bbp = D2D1::BitmapBrushProperties(
+            D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        m_rt->CreateBitmapBrush(m_artBmp.Get(), bbp, m_artBrush.GetAddressOf());
+    }
 }
 
 void NotchMod::ComputeVideoRect(int& vx, int& vy, int& vw, int& vh, int& vr) const {
@@ -477,12 +553,16 @@ void NotchMod::Render(bool force) {
     std::wstring sig = snap.title + L"|" + snap.currentLyric + L"|" + snap.nextLyric;
     int progBucket = static_cast<int>(snap.progress * 100.0);
     if (!force && !m_animTimer && sig == m_lastRenderedText &&
-        snap.isPlaying == m_lastPlaying && progBucket == m_lastProgBucket) {
+        snap.isPlaying == m_lastPlaying && progBucket == m_lastProgBucket &&
+        snap.artVersion == m_lastArtSig) {
         return;
     }
     m_lastRenderedText = sig;
     m_lastPlaying = snap.isPlaying;
     m_lastProgBucket = progBucket;
+    m_lastArtSig = snap.artVersion;
+
+    UpdateAlbumArt(snap);
 
     int pxW = std::clamp(static_cast<int>(std::lround(m_curW * m_scale)), 128, m_surfW);
     int pxH = std::clamp(static_cast<int>(std::lround(m_curH * m_scale)), 28, m_surfH);
@@ -527,16 +607,28 @@ void NotchMod::Render(bool force) {
         }
 
         if (m_tab == 0) {
+            float textLeft = 18.0f;
+            if (m_artBrush) {
+                const D2D1_ROUNDED_RECT artRc = D2D1::RoundedRect(
+                    D2D1::RectF(18.0f, 46.0f, 18.0f + ART_DIP_SZ, 46.0f + ART_DIP_SZ), 8.0f, 8.0f);
+                m_artBrush->SetTransform(D2D1::Matrix3x2F::Translation(18.0f, 46.0f));
+                m_rt->FillRoundedRectangle(artRc, m_artBrush.Get());
+                m_dimBrush->SetOpacity(0.35f);
+                m_rt->DrawRoundedRectangle(artRc, m_dimBrush.Get(), 1.0f);
+                m_dimBrush->SetOpacity(0.88f);
+                textLeft = 84.0f;
+            }
+
             std::wstring head = snap.title.empty() ? L"Nothing playing" : snap.title;
             m_rt->DrawTextW(head.c_str(), static_cast<UINT32>(head.size()), m_fontTitle.Get(),
-                D2D1::RectF(18.0f, 44.0f, m_curW - 18.0f, 65.0f), m_fgBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                D2D1::RectF(textLeft, 44.0f, m_curW - 18.0f, 65.0f), m_fgBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             if (!snap.artist.empty()) {
                 m_rt->DrawTextW(snap.artist.c_str(), static_cast<UINT32>(snap.artist.size()), m_fontSmall.Get(),
-                    D2D1::RectF(18.0f, 64.0f, m_curW - 18.0f, 82.0f), m_dimBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    D2D1::RectF(textLeft, 64.0f, m_curW - 18.0f, 82.0f), m_dimBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             std::wstring lyr = !snap.currentLyric.empty() ? snap.currentLyric : L"Lyrics sync automatically";
             m_rt->DrawTextW(lyr.c_str(), static_cast<UINT32>(lyr.size()), m_fontSmall.Get(),
-                D2D1::RectF(18.0f, 85.0f, m_curW - 18.0f, 104.0f), m_accBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                D2D1::RectF(textLeft, 85.0f, m_curW - 18.0f, 104.0f), m_accBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 
             float cx = m_curW * 0.5f;
             m_rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, 128.0f), 17.0f, 17.0f), m_accBrush.Get());
@@ -613,6 +705,8 @@ void NotchMod::Shutdown() {
     if (m_oldBmp && m_memDC) SelectObject(m_memDC, m_oldBmp);
     if (m_dib) DeleteObject(m_dib);
     if (m_memDC) DeleteDC(m_memDC);
+    m_artBrush.Reset();
+    m_artBmp.Reset();
     m_bgBrush.Reset();
     m_fgBrush.Reset();
     m_dimBrush.Reset();
@@ -657,7 +751,6 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt{};
         RECT rc{};
         if (GetCursorPos(&pt) && GetWindowRect(hwnd, &rc) && PtInRect(&rc, pt)) {
-            // Cursor entered the cross-process LiteShellNotchVid window inside our bounds
             if (!g_notch->m_hoverWatchTimer) {
                 g_notch->m_hoverWatchTimer = true;
                 SetTimer(hwnd, TIMER_HOVER_CHECK, 60, nullptr);

@@ -1,16 +1,26 @@
 #include "taskbar_mod.h"
+#include <dwmapi.h>
+#include <algorithm>
 #include <cwchar>
 
 namespace {
-enum ACCENT_STATE {
+constexpr UINT_PTR TIMER_KEEPALIVE = 1;
+constexpr DWORD DWM_ATTR_BORDER_COLOR = 34;
+constexpr DWORD DWM_COLOR_NONE_VAL    = 0xFFFFFFFE;
+constexpr DWORD DWM_COLOR_DEFAULT_VAL = 0xFFFFFFFF;
+
+enum ACCENT_STATE : int {
     ACCENT_DISABLED = 0,
-    ACCENT_ENABLE_TRANSPARENTGRADIENT = 2
+    ACCENT_ENABLE_GRADIENT = 1,
+    ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+    ACCENT_ENABLE_BLURBEHIND = 3,
+    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
 };
 
 struct ACCENT_POLICY {
     ACCENT_STATE AccentState;
     DWORD AccentFlags;
-    DWORD GradientColor; // 0xAABBGGRR
+    DWORD GradientColor; // AABBGGRR
     DWORD AnimationId;
 };
 
@@ -20,89 +30,113 @@ struct WINDOWCOMPOSITIONATTRIBDATA {
     SIZE_T cbData;
 };
 
-using FnSetWCA = BOOL(WINAPI*)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
-FnSetWCA g_setWCA = nullptr;
-TaskbarMod* g_self = nullptr;
+using SetWindowCompAttrFn = BOOL(WINAPI*)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
 
-bool IsTaskbarHwnd(HWND hwnd) {
-    if (!hwnd) return false;
-    wchar_t cls[64]{};
-    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
-    return wcscmp(cls, L"Shell_TrayWnd") == 0 ||
-           wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0;
+SetWindowCompAttrFn GetSetCompAttr() {
+    static SetWindowCompAttrFn fn = reinterpret_cast<SetWindowCompAttrFn>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    return fn;
 }
 
-void ApplyToHwnd(HWND hwnd, bool clear) {
-    if (!hwnd || !g_setWCA) return;
-    ACCENT_POLICY policy{};
-    if (clear) {
-        policy.AccentState = ACCENT_ENABLE_TRANSPARENTGRADIENT;
-        policy.AccentFlags = 2;
-        policy.GradientColor = 0x01000000; // 0x01 alpha prevents Win11 from rejecting pure 0x00
-    } else {
-        policy.AccentState = ACCENT_DISABLED;
-    }
-    WINDOWCOMPOSITIONATTRIBDATA data{ 19, &policy, sizeof(policy) };
-    g_setWCA(hwnd, &data);
-}
-
-BOOL CALLBACK EnumSecondaryProc(HWND hwnd, LPARAM lParam) {
-    wchar_t cls[64]{};
-    if (GetClassNameW(hwnd, cls, 64) > 0 && wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
-        ApplyToHwnd(hwnd, lParam != 0);
-    }
-    return TRUE;
-}
+TaskbarMod* g_tb = nullptr;
 } // namespace
 
-void TaskbarMod::Start(bool enabled) {
-    g_self = this;
-    HMODULE user32 = GetModuleHandleW(L"user32.dll");
-    if (user32) {
-        g_setWCA = reinterpret_cast<FnSetWCA>(
-            GetProcAddress(user32, "SetWindowCompositionAttribute"));
-    }
+bool TaskbarMod::Start(bool enabled, int style) {
+    g_tb = this;
     m_enabled = enabled;
+    m_style = std::clamp(style, 0, 2);
+
+    WNDCLASSEXW wc{ sizeof(wc) };
+    wc.lpfnWndProc = TimerWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"LiteShellTaskbarTimer";
+    RegisterClassExW(&wc);
+
+    m_timerHwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0,
+        HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    if (m_timerHwnd) {
+        SetTimer(m_timerHwnd, TIMER_KEEPALIVE, 1500, nullptr);
+    }
+
     ApplyNow();
-    if (!m_fgHook) {
-        m_fgHook = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
-            nullptr, WinEventProc, 0, 0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    }
-    if (!m_showHook) {
-        m_showHook = SetWinEventHook(
-            EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW,
-            nullptr, WinEventProc, 0, 0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    }
+    return true;
 }
 
 void TaskbarMod::SetEnabled(bool enabled) {
+    if (m_enabled == enabled) return;
     m_enabled = enabled;
     ApplyNow();
 }
 
+void TaskbarMod::SetStyle(int style) {
+    int clamped = std::clamp(style, 0, 2);
+    if (m_style == clamped) return;
+    m_style = clamped;
+    if (m_enabled) ApplyNow();
+}
+
+void TaskbarMod::ApplyToWindow(HWND hwnd, bool active) const {
+    auto fn = GetSetCompAttr();
+    if (!fn || !hwnd || !IsWindow(hwnd)) return;
+
+    ACCENT_POLICY policy{};
+    if (!active) {
+        policy.AccentState = ACCENT_DISABLED;
+        DWORD defBorder = DWM_COLOR_DEFAULT_VAL;
+        DwmSetWindowAttribute(hwnd, DWM_ATTR_BORDER_COLOR, &defBorder, sizeof(defBorder));
+    } else if (m_style == 1) {
+        policy.AccentState = ACCENT_ENABLE_BLURBEHIND;
+        policy.AccentFlags = 2;
+        policy.GradientColor = 0x3314161C;
+    } else if (m_style == 2) {
+        policy.AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND;
+        policy.AccentFlags = 2;
+        policy.GradientColor = 0x6614161C; // non-zero alpha required for acrylic
+    } else {
+        policy.AccentState = ACCENT_ENABLE_TRANSPARENTGRADIENT;
+        policy.AccentFlags = 2;
+        policy.GradientColor = 0x00000000;
+        DWORD noBorder = DWM_COLOR_NONE_VAL;
+        DwmSetWindowAttribute(hwnd, DWM_ATTR_BORDER_COLOR, &noBorder, sizeof(noBorder));
+    }
+
+    WINDOWCOMPOSITIONATTRIBDATA data{};
+    data.Attrib = 19; // WCA_ACCENT_POLICY
+    data.pvData = &policy;
+    data.cbData = sizeof(policy);
+    fn(hwnd, &data);
+}
+
+BOOL CALLBACK TaskbarMod::EnumTaskbarProc(HWND hwnd, LPARAM lp) {
+    auto* self = reinterpret_cast<TaskbarMod*>(lp);
+    wchar_t cls[64]{};
+    if (GetClassNameW(hwnd, cls, 64) > 0) {
+        if (wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
+            self->ApplyToWindow(hwnd, self->m_enabled);
+        }
+    }
+    return TRUE;
+}
+
 void TaskbarMod::ApplyNow() {
-    HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr);
-    ApplyToHwnd(primary, m_enabled);
-    EnumWindows(EnumSecondaryProc, m_enabled ? 1 : 0);
+    EnumWindows(EnumTaskbarProc, reinterpret_cast<LPARAM>(this));
 }
 
 void TaskbarMod::Shutdown() {
-    if (m_fgHook) { UnhookWinEvent(m_fgHook); m_fgHook = nullptr; }
-    if (m_showHook) { UnhookWinEvent(m_showHook); m_showHook = nullptr; }
     m_enabled = false;
     ApplyNow();
-    g_self = nullptr;
+    if (m_timerHwnd) {
+        KillTimer(m_timerHwnd, TIMER_KEEPALIVE);
+        DestroyWindow(m_timerHwnd);
+        m_timerHwnd = nullptr;
+    }
+    g_tb = nullptr;
 }
 
-void CALLBACK TaskbarMod::WinEventProc(
-    HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG, DWORD, DWORD) {
-    if (!g_self || !g_self->m_enabled) return;
-    if (event == EVENT_SYSTEM_FOREGROUND) {
-        g_self->ApplyNow();
-    } else if (event == EVENT_OBJECT_SHOW && idObject == OBJID_WINDOW && IsTaskbarHwnd(hwnd)) {
-        ApplyToHwnd(hwnd, true);
+LRESULT CALLBACK TaskbarMod::TimerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == TIMER_KEEPALIVE && g_tb && g_tb->m_enabled) {
+        g_tb->ApplyNow();
+        return 0;
     }
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
