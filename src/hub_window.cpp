@@ -16,8 +16,14 @@ constexpr UINT_PTR RAM_TIMER = 1;
 constexpr wchar_t RUN_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t RUN_VAL[] = L"LiteShell";
 
+constexpr int INTERVAL_MINS[5] = { 1, 5, 15, 30, 60 };
+constexpr const wchar_t* INTERVAL_LABELS[5] = { L"1 min", L"5 min", L"15 min", L"30 min", L"60 min" };
+
 enum HubId {
-    IDC_TASKBAR = 201,
+    IDC_PROF_COMBO = 201,
+    IDC_PROF_SAVE,
+    IDC_PROF_DEL,
+    IDC_TASKBAR,
     IDC_TB_STYLE,
     IDC_CURSOR,
     IDC_BLUR,
@@ -25,15 +31,20 @@ enum HubId {
     IDC_CURSOR_TEST,
     IDC_ACCENT_PICK,
     IDC_ACCENT_SWATCH,
-    IDC_NOTCH,
-    IDC_POTATO,
-    IDC_HOTKEYS,
-    IDC_AUTOSTART,
     IDC_WP_PICK,
+    IDC_WP_PLAYLIST,
+    IDC_WP_NEXT,
     IDC_WP_PAUSE,
     IDC_WP_CLEAR,
+    IDC_WP_INTERVAL,
+    IDC_WP_SHUFFLE,
+    IDC_NOTCH,
+    IDC_NOTCH_MON,
     IDC_NM_PICK,
-    IDC_NM_CLEAR
+    IDC_NM_CLEAR,
+    IDC_POTATO,
+    IDC_HOTKEYS,
+    IDC_AUTOSTART
 };
 
 constexpr COLORREF BG_COLOR  = RGB(20, 22, 28);
@@ -135,7 +146,7 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
     RegisterClassExW(&wc);
 
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr{ 0, 0, S(496), S(492) };
+    RECT wr{ 0, 0, S(504), S(514) };
     AdjustWindowRectExForDpi(&wr, style, FALSE, 0, dpi);
     int winW = wr.right - wr.left;
     int winH = wr.bottom - wr.top;
@@ -176,70 +187,132 @@ void HubWindow::CreateControls() {
         return c;
     };
 
-    addCtrl(L"STATIC", L"LiteShell Mods v2.0.1", 0, 20, 14, 224, 26, 0, m_titleFont);
-    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 248, 18, 228, 20, 0, m_font);
+    // Header
+    addCtrl(L"STATIC", L"LiteShell Mods v2.1", 0, 18, 12, 220, 24, 0, m_titleFont);
+    m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 244, 15, 242, 20, 0, m_font);
+
+    // Preset Profiles bar
+    addCtrl(L"STATIC", L"Profile:", 0, 18, 46, 52, 20, 0, m_font);
+    m_cmbProfile = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWN | WS_VSCROLL, 74, 42, 258, 150, IDC_PROF_COMBO, m_font);
+    addCtrl(L"BUTTON", L"Save", BS_PUSHBUTTON, 340, 42, 70, 24, IDC_PROF_SAVE, m_font);
+    addCtrl(L"BUTTON", L"Delete", BS_PUSHBUTTON, 416, 42, 70, 24, IDC_PROF_DEL, m_font);
 
     // Taskbar section
-    m_chkTaskbar = addCtrl(L"BUTTON", L"Styled Taskbar (Multi-Monitor)", BS_AUTOCHECKBOX, 20, 48, 256, 22, IDC_TASKBAR, m_font);
-    m_cmbTbStyle = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 282, 46, 194, 120, IDC_TB_STYLE, m_font);
+    m_chkTaskbar = addCtrl(L"BUTTON", L"Styled Taskbar (Multi-Monitor)", BS_AUTOCHECKBOX, 18, 78, 258, 22, IDC_TASKBAR, m_font);
+    m_cmbTbStyle = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 282, 76, 204, 120, IDC_TB_STYLE, m_font);
     SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Clear (Transparent)"));
     SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Blur"));
     SendMessageW(m_cmbTbStyle, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Acrylic (Frosted)"));
 
     // Cursor FX section
-    m_chkCursor = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 20, 80, 456, 22, IDC_CURSOR, m_font);
+    m_chkCursor = addCtrl(L"BUTTON", L"Cursor Animation && Motion Blur Afterimage", BS_AUTOCHECKBOX, 18, 108, 468, 22, IDC_CURSOR, m_font);
 
-    addCtrl(L"STATIC", L"Blur Strength:", 0, 40, 110, 110, 20, 0, m_font);
-    m_cmbBlur = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 158, 107, 212, 140, IDC_BLUR, m_font);
+    addCtrl(L"STATIC", L"Blur Strength:", 0, 36, 137, 108, 20, 0, m_font);
+    m_cmbBlur = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 150, 134, 224, 140, IDC_BLUR, m_font);
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Low"));
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Clean (Recommended)"));
     SendMessageW(m_cmbBlur, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Strong"));
 
-    addCtrl(L"STATIC", L"Cursor Anim:", 0, 40, 141, 110, 20, 0, m_font);
-    m_cmbAnim = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 158, 138, 212, 140, IDC_ANIM, m_font);
+    addCtrl(L"STATIC", L"Cursor Anim:", 0, 36, 167, 108, 20, 0, m_font);
+    m_cmbAnim = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 150, 164, 224, 140, IDC_ANIM, m_font);
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Click Ripples"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Halo + Ripples"));
-    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 380, 138, 96, 24, IDC_CURSOR_TEST, m_font);
+    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 382, 164, 104, 24, IDC_CURSOR_TEST, m_font);
 
-    addCtrl(L"STATIC", L"Accent Colour:", 0, 40, 172, 110, 20, 0, m_font);
-    m_btnSwatch = addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 158, 169, 54, 24, IDC_ACCENT_SWATCH, m_font);
-    addCtrl(L"BUTTON", L"Choose Colour...", BS_PUSHBUTTON, 222, 169, 148, 24, IDC_ACCENT_PICK, m_font);
+    addCtrl(L"STATIC", L"Accent Colour:", 0, 36, 197, 108, 20, 0, m_font);
+    m_btnSwatch = addCtrl(L"BUTTON", L"", BS_OWNERDRAW, 150, 194, 54, 24, IDC_ACCENT_SWATCH, m_font);
+    addCtrl(L"BUTTON", L"Choose Colour...", BS_PUSHBUTTON, 212, 194, 162, 24, IDC_ACCENT_PICK, m_font);
 
-    // Wallpaper section
-    addCtrl(L"STATIC", L"4K Live Wallpaper (Multi-Monitor, Hardware Decoded):", 0, 20, 206, 456, 18, 0, m_font);
-    addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 20, 228, 140, 28, IDC_WP_PICK, m_font);
-    addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 168, 228, 132, 28, IDC_WP_PAUSE, m_font);
-    addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 228, 86, 28, IDC_WP_CLEAR, m_font);
-    m_lblWpFile = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 20, 260, 456, 18, 0, m_font);
+    // 4K Live Wallpaper + Playlist section
+    addCtrl(L"STATIC", L"4K Live Wallpaper && Playlist (Multi-Monitor, Hardware Decoded):", 0, 18, 228, 468, 18, 0, m_font);
+    addCtrl(L"BUTTON", L"Pick Video...", BS_PUSHBUTTON, 18, 250, 106, 26, IDC_WP_PICK, m_font);
+    addCtrl(L"BUTTON", L"Playlist...", BS_PUSHBUTTON, 130, 250, 96, 26, IDC_WP_PLAYLIST, m_font);
+    addCtrl(L"BUTTON", L"Next", BS_PUSHBUTTON, 232, 250, 64, 26, IDC_WP_NEXT, m_font);
+    addCtrl(L"BUTTON", L"Pause", BS_PUSHBUTTON, 302, 250, 88, 26, IDC_WP_PAUSE, m_font);
+    addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 396, 250, 90, 26, IDC_WP_CLEAR, m_font);
 
-    // Dynamic Notch section
-    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Album Art + Lyrics + Clipboard + Media)", BS_AUTOCHECKBOX, 20, 288, 456, 22, IDC_NOTCH, m_font);
-    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 20, 314, 186, 28, IDC_NM_PICK, m_font);
-    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 214, 314, 148, 28, IDC_NM_CLEAR, m_font);
-    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 20, 346, 456, 18, 0, m_font);
+    addCtrl(L"STATIC", L"Rotate:", 0, 18, 285, 52, 20, 0, m_font);
+    m_cmbInterval = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 74, 282, 96, 140, IDC_WP_INTERVAL, m_font);
+    for (int i = 0; i < 5; ++i) {
+        SendMessageW(m_cmbInterval, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(INTERVAL_LABELS[i]));
+    }
+    m_chkShuffle = addCtrl(L"BUTTON", L"Shuffle", BS_AUTOCHECKBOX, 182, 284, 84, 22, IDC_WP_SHUFFLE, m_font);
+    m_lblWpFile  = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 272, 285, 214, 20, 0, m_font);
+
+    // Dynamic Notch + Monitor selector section
+    m_chkNotch    = addCtrl(L"BUTTON", L"Dynamic Notch (Album Art + Lyrics)", BS_AUTOCHECKBOX, 18, 320, 258, 22, IDC_NOTCH, m_font);
+    m_cmbNotchMon = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 282, 318, 204, 140, IDC_NOTCH_MON, m_font);
+    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 18, 348, 178, 26, IDC_NM_PICK, m_font);
+    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 204, 348, 142, 26, IDC_NM_CLEAR, m_font);
+    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 18, 378, 468, 18, 0, m_font);
 
     // System toggles
-    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 20, 376, 456, 22, IDC_POTATO, m_font);
-    m_chkHotkeys   = addCtrl(L"BUTTON", L"Global Hotkeys (Ctrl+Alt: T / C / N / P / H)", BS_AUTOCHECKBOX, 20, 404, 456, 22, IDC_HOTKEYS, m_font);
-    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 20, 432, 456, 22, IDC_AUTOSTART, m_font);
+    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 18, 406, 468, 22, IDC_POTATO, m_font);
+    m_chkHotkeys   = addCtrl(L"BUTTON", L"Global Hotkeys (Ctrl+Alt: T / C / N / P / H)", BS_AUTOCHECKBOX, 18, 432, 468, 22, IDC_HOTKEYS, m_font);
+    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 18, 458, 468, 22, IDC_AUTOSTART, m_font);
 
     m_lblHint = addCtrl(L"STATIC", L"T: Taskbar  |  C: Cursor FX  |  N: Notch  |  P: Wallpaper  |  H: Hub",
-        SS_LEFT, 20, 460, 456, 18, 0, m_font);
+        SS_LEFT, 18, 486, 468, 18, 0, m_font);
 
     SetWindowTheme(m_chkTaskbar, L"", L"");
     SetWindowTheme(m_chkCursor, L"", L"");
+    SetWindowTheme(m_chkShuffle, L"", L"");
     SetWindowTheme(m_chkNotch, L"", L"");
     SetWindowTheme(m_chkPotato, L"", L"");
     SetWindowTheme(m_chkHotkeys, L"", L"");
     SetWindowTheme(m_chkAutoStart, L"", L"");
 }
 
+void HubWindow::PopulateProfiles() {
+    if (!m_cmbProfile || !m_cfg) return;
+    SendMessageW(m_cmbProfile, CB_RESETCONTENT, 0, 0);
+    auto profiles = ListProfiles();
+    int sel = -1;
+    for (size_t i = 0; i < profiles.size(); ++i) {
+        SendMessageW(m_cmbProfile, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(profiles[i].c_str()));
+        if (_wcsicmp(profiles[i].c_str(), m_cfg->activeProfile.c_str()) == 0) {
+            sel = static_cast<int>(i);
+        }
+    }
+    if (sel >= 0) {
+        SendMessageW(m_cmbProfile, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+    } else {
+        SetWindowTextW(m_cmbProfile, m_cfg->activeProfile.c_str());
+    }
+}
+
+void HubWindow::PopulateMonitors() {
+    if (!m_cmbNotchMon || !m_cfg) return;
+    m_monitors = EnumerateMonitors();
+    SendMessageW(m_cmbNotchMon, CB_RESETCONTENT, 0, 0);
+    SendMessageW(m_cmbNotchMon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Primary Monitor"));
+    int sel = 0;
+    for (size_t i = 0; i < m_monitors.size(); ++i) {
+        SendMessageW(m_cmbNotchMon, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(m_monitors[i].label.c_str()));
+        if (!m_cfg->notchMonitor.empty() &&
+            _wcsicmp(m_monitors[i].deviceName.c_str(), m_cfg->notchMonitor.c_str()) == 0) {
+            sel = static_cast<int>(i + 1);
+        }
+    }
+    SendMessageW(m_cmbNotchMon, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+}
+
 void HubWindow::UpdateMediaLabels() {
     if (!m_cfg) return;
     if (m_lblWpFile) {
-        std::wstring wp = m_cfg->wallpaperPath.empty() ? L"Wallpaper: None"
-            : (L"Wallpaper: " + std::wstring(PathFindFileNameW(m_cfg->wallpaperPath.c_str())));
+        std::wstring wp;
+        if (!m_cfg->playlistFolder.empty()) {
+            size_t count = m_cb.onGetPlaylistCount ? m_cb.onGetPlaylistCount() : 0;
+            std::wstring cur = m_cfg->wallpaperPath.empty()
+                ? L"Empty"
+                : std::wstring(PathFindFileNameW(m_cfg->wallpaperPath.c_str()));
+            wp = L"Playlist (" + std::to_wstring(count) + L"): " + cur;
+        } else if (!m_cfg->wallpaperPath.empty()) {
+            wp = L"Video: " + std::wstring(PathFindFileNameW(m_cfg->wallpaperPath.c_str()));
+        } else {
+            wp = L"Wallpaper: None";
+        }
         SetWindowTextW(m_lblWpFile, wp.c_str());
     }
     if (m_lblNmFile) {
@@ -251,12 +324,22 @@ void HubWindow::UpdateMediaLabels() {
 
 void HubWindow::SyncFromConfig() {
     if (!m_hwnd || !m_cfg) return;
+    PopulateProfiles();
+    PopulateMonitors();
     SendMessageW(m_chkTaskbar, BM_SETCHECK, m_cfg->clearTaskbar ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_cmbTbStyle, CB_SETCURSEL, static_cast<WPARAM>(m_cfg->taskbarStyle), 0);
     SendMessageW(m_chkCursor, BM_SETCHECK, m_cfg->cursorFx ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_cmbBlur, CB_SETCURSEL, static_cast<WPARAM>(m_cfg->blurStrength - 1), 0);
     SendMessageW(m_cmbAnim, CB_SETCURSEL, static_cast<WPARAM>(m_cfg->cursorAnim), 0);
     if (m_btnSwatch) InvalidateRect(m_btnSwatch, nullptr, TRUE);
+
+    int intIdx = 2;
+    for (int i = 0; i < 5; ++i) {
+        if (INTERVAL_MINS[i] == m_cfg->playlistIntervalMin) { intIdx = i; break; }
+    }
+    SendMessageW(m_cmbInterval, CB_SETCURSEL, static_cast<WPARAM>(intIdx), 0);
+    SendMessageW(m_chkShuffle, BM_SETCHECK, m_cfg->playlistShuffle ? BST_CHECKED : BST_UNCHECKED, 0);
+
     SendMessageW(m_chkNotch, BM_SETCHECK, m_cfg->notchEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_chkPotato, BM_SETCHECK, m_cfg->potatoMode ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(m_chkHotkeys, BM_SETCHECK, m_cfg->hotkeysEnabled ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -321,6 +404,9 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return FALSE;
     }
+    case WM_DISPLAYCHANGE:
+        g_hub->PopulateMonitors();
+        return 0;
     case WM_TIMER:
         if (wp == RAM_TIMER) g_hub->UpdateRamLabel();
         return 0;
@@ -330,7 +416,28 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (!g_hub->m_cfg) return 0;
 
         bool changed = false;
-        if (id == IDC_TASKBAR && code == BN_CLICKED) {
+        if (id == IDC_PROF_COMBO && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g_hub->m_cmbProfile, CB_GETCURSEL, 0, 0));
+            if (sel >= 0) {
+                wchar_t buf[128]{};
+                if (SendMessageW(g_hub->m_cmbProfile, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(buf)) > 0) {
+                    if (g_hub->m_cb.onSelectProfile) g_hub->m_cb.onSelectProfile(buf);
+                }
+            }
+            return 0;
+        } else if (id == IDC_PROF_SAVE && code == BN_CLICKED) {
+            wchar_t buf[128]{};
+            GetWindowTextW(g_hub->m_cmbProfile, buf, 128);
+            if (g_hub->m_cb.onSaveProfile) g_hub->m_cb.onSaveProfile(buf);
+            g_hub->PopulateProfiles();
+            return 0;
+        } else if (id == IDC_PROF_DEL && code == BN_CLICKED) {
+            wchar_t buf[128]{};
+            GetWindowTextW(g_hub->m_cmbProfile, buf, 128);
+            if (g_hub->m_cb.onDeleteProfile) g_hub->m_cb.onDeleteProfile(buf);
+            g_hub->PopulateProfiles();
+            return 0;
+        } else if (id == IDC_TASKBAR && code == BN_CLICKED) {
             g_hub->m_cfg->clearTaskbar = SendMessageW(g_hub->m_chkTaskbar, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
         } else if (id == IDC_TB_STYLE && code == CBN_SELCHANGE) {
@@ -349,9 +456,49 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_hub->m_cb.onTestCursorFx();
         } else if ((id == IDC_ACCENT_PICK || id == IDC_ACCENT_SWATCH) && code == BN_CLICKED) {
             g_hub->PickAccentColor();
+        } else if (id == IDC_WP_PICK && g_hub->m_cb.onPickWallpaper) {
+            g_hub->m_cb.onPickWallpaper();
+            g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
+        } else if (id == IDC_WP_PLAYLIST && g_hub->m_cb.onPickPlaylistFolder) {
+            g_hub->m_cb.onPickPlaylistFolder();
+            g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
+        } else if (id == IDC_WP_NEXT && g_hub->m_cb.onNextPlaylistWallpaper) {
+            g_hub->m_cb.onNextPlaylistWallpaper();
+            g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
+        } else if (id == IDC_WP_PAUSE && g_hub->m_cb.onTogglePauseWallpaper) {
+            g_hub->m_cb.onTogglePauseWallpaper();
+        } else if (id == IDC_WP_CLEAR && g_hub->m_cb.onClearWallpaper) {
+            g_hub->m_cb.onClearWallpaper();
+            g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
+        } else if (id == IDC_WP_INTERVAL && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g_hub->m_cmbInterval, CB_GETCURSEL, 0, 0));
+            if (sel >= 0 && sel < 5) { g_hub->m_cfg->playlistIntervalMin = INTERVAL_MINS[sel]; changed = true; }
+        } else if (id == IDC_WP_SHUFFLE && code == BN_CLICKED) {
+            g_hub->m_cfg->playlistShuffle = SendMessageW(g_hub->m_chkShuffle, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            changed = true;
         } else if (id == IDC_NOTCH && code == BN_CLICKED) {
             g_hub->m_cfg->notchEnabled = SendMessageW(g_hub->m_chkNotch, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
+        } else if (id == IDC_NOTCH_MON && code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g_hub->m_cmbNotchMon, CB_GETCURSEL, 0, 0));
+            if (sel == 0) {
+                g_hub->m_cfg->notchMonitor.clear();
+                changed = true;
+            } else if (sel > 0 && static_cast<size_t>(sel - 1) < g_hub->m_monitors.size()) {
+                g_hub->m_cfg->notchMonitor = g_hub->m_monitors[static_cast<size_t>(sel - 1)].deviceName;
+                changed = true;
+            }
+        } else if (id == IDC_NM_PICK && g_hub->m_cb.onPickNotchMedia) {
+            g_hub->m_cb.onPickNotchMedia();
+            g_hub->UpdateMediaLabels();
+        } else if (id == IDC_NM_CLEAR && g_hub->m_cb.onClearNotchMedia) {
+            g_hub->m_cb.onClearNotchMedia();
+            g_hub->UpdateMediaLabels();
+            g_hub->UpdateRamLabel();
         } else if (id == IDC_POTATO && code == BN_CLICKED) {
             g_hub->m_cfg->potatoMode = SendMessageW(g_hub->m_chkPotato, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
@@ -361,23 +508,6 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == IDC_AUTOSTART && code == BN_CLICKED) {
             bool on = SendMessageW(g_hub->m_chkAutoStart, BM_GETCHECK, 0, 0) == BST_CHECKED;
             g_hub->SetAutoStartEnabled(on);
-        } else if (id == IDC_WP_PICK && g_hub->m_cb.onPickWallpaper) {
-            g_hub->m_cb.onPickWallpaper();
-            g_hub->UpdateMediaLabels();
-            g_hub->UpdateRamLabel();
-        } else if (id == IDC_WP_PAUSE && g_hub->m_cb.onTogglePauseWallpaper) {
-            g_hub->m_cb.onTogglePauseWallpaper();
-        } else if (id == IDC_WP_CLEAR && g_hub->m_cb.onClearWallpaper) {
-            g_hub->m_cb.onClearWallpaper();
-            g_hub->UpdateMediaLabels();
-            g_hub->UpdateRamLabel();
-        } else if (id == IDC_NM_PICK && g_hub->m_cb.onPickNotchMedia) {
-            g_hub->m_cb.onPickNotchMedia();
-            g_hub->UpdateMediaLabels();
-        } else if (id == IDC_NM_CLEAR && g_hub->m_cb.onClearNotchMedia) {
-            g_hub->m_cb.onClearNotchMedia();
-            g_hub->UpdateMediaLabels();
-            g_hub->UpdateRamLabel();
         }
         if (changed && g_hub->m_cb.onConfigChanged) g_hub->m_cb.onConfigChanged();
         return 0;

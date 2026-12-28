@@ -1,4 +1,5 @@
 #include "notch_mod.h"
+#include "config.h"
 #include "media_lyrics.h"
 #include "worker_ipc.h"
 #include <windowsx.h>
@@ -72,6 +73,19 @@ void NotchMod::UpdateDpi() {
         static_cast<int>(std::ceil(190.0f * m_scale)));
 }
 
+void NotchMod::RepositionForMonitor() {
+    if (!m_hwnd) return;
+    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    int monW = monRc.right - monRc.left;
+    int pxW = std::max(128, static_cast<int>(std::lround(m_curW * m_scale)));
+    int dstX = monRc.left + (monW - pxW) / 2;
+    int dstY = monRc.top + static_cast<int>(std::lround(6.0f * m_scale));
+    SetWindowPos(m_hwnd, HWND_TOPMOST, dstX, dstY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    UpdateDpi();
+    UpdateVideoWindow();
+    Render(true);
+}
+
 void NotchMod::EnsureSurface(int pxW, int pxH) {
     pxW = std::max(128, pxW);
     pxH = std::max(64, pxH);
@@ -94,11 +108,13 @@ void NotchMod::EnsureSurface(int pxW, int pxH) {
 }
 
 bool NotchMod::Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
-                     const std::wstring& mediaPath, bool potatoMode, COLORREF accentColor) {
+                     const std::wstring& mediaPath, const std::wstring& monitorDevice,
+                     bool potatoMode, COLORREF accentColor) {
     g_notch = this;
     m_inst = inst;
     m_media = media;
     m_enabled = enabled;
+    m_monitorDevice = monitorDevice;
     m_potatoMode = potatoMode;
     m_accentColor = accentColor & 0x00FFFFFFu;
 
@@ -133,10 +149,15 @@ bool NotchMod::Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
     RegisterClassExW(&wc);
 
     float initScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
+    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    int initW = static_cast<int>(m_curW * initScale);
+    int initH = static_cast<int>(m_curH * initScale);
+    int initX = monRc.left + ((monRc.right - monRc.left) - initW) / 2;
+    int initY = monRc.top + static_cast<int>(6.0f * initScale);
+
     m_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        wc.lpszClassName, L"", WS_POPUP, 0, static_cast<int>(6 * initScale),
-        static_cast<int>(m_curW * initScale), static_cast<int>(m_curH * initScale),
+        wc.lpszClassName, L"", WS_POPUP, initX, initY, initW, initH,
         nullptr, nullptr, inst, nullptr);
     if (!m_hwnd) return false;
 
@@ -161,6 +182,12 @@ void NotchMod::SetEnabled(bool enabled) {
         ShowWindow(m_hwnd, SW_HIDE);
         ReleaseVideoWorker();
     }
+}
+
+void NotchMod::SetMonitor(const std::wstring& monitorDevice) {
+    if (_wcsicmp(m_monitorDevice.c_str(), monitorDevice.c_str()) == 0) return;
+    m_monitorDevice = monitorDevice;
+    RepositionForMonitor();
 }
 
 void NotchMod::SetPotatoMode(bool potato) {
@@ -204,7 +231,6 @@ void NotchMod::UpdateAlbumArt(const MediaSnapshot& snap) {
     UINT fw = 0, fh = 0;
     if (FAILED(frame->GetSize(&fw, &fh)) || fw == 0 || fh == 0) return;
 
-    // Aspect-preserving center square crop
     UINT side = std::min(fw, fh);
     WICRect crop{ static_cast<INT>((fw - side) / 2), static_cast<INT>((fh - side) / 2),
                   static_cast<INT>(side), static_cast<INT>(side) };
@@ -238,10 +264,11 @@ void NotchMod::UpdateAlbumArt(const MediaSnapshot& snap) {
 }
 
 void NotchMod::ComputeVideoRect(int& vx, int& vy, int& vw, int& vh, int& vr) const {
+    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    int monW = monRc.right - monRc.left;
     int pxW = static_cast<int>(std::lround(m_curW * m_scale));
-    int sw = GetSystemMetrics(SM_CXSCREEN);
-    int nx = (sw - pxW) / 2;
-    int dstY = static_cast<int>(std::lround(6.0f * m_scale));
+    int nx = monRc.left + (monW - pxW) / 2;
+    int dstY = monRc.top + static_cast<int>(std::lround(6.0f * m_scale));
     vw = static_cast<int>(std::lround(VID_DIP_W * m_scale));
     vh = static_cast<int>(std::lround(VID_DIP_H * m_scale));
     vr = static_cast<int>(std::lround(14.0f * m_scale));
@@ -566,9 +593,10 @@ void NotchMod::Render(bool force) {
 
     int pxW = std::clamp(static_cast<int>(std::lround(m_curW * m_scale)), 128, m_surfW);
     int pxH = std::clamp(static_cast<int>(std::lround(m_curH * m_scale)), 28, m_surfH);
-    int sw = GetSystemMetrics(SM_CXSCREEN);
-    int dstX = (sw - pxW) / 2;
-    int dstY = static_cast<int>(std::lround(6.0f * m_scale));
+    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    int monW = monRc.right - monRc.left;
+    int dstX = monRc.left + (monW - pxW) / 2;
+    int dstY = monRc.top + static_cast<int>(std::lround(6.0f * m_scale));
 
     RECT bind{ 0, 0, pxW, pxH };
     if (FAILED(m_rt->BindDC(m_memDC, &bind))) return;
@@ -772,6 +800,9 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED:
         g_notch->UpdateDpi();
         g_notch->Render(true);
+        return 0;
+    case WM_DISPLAYCHANGE:
+        g_notch->RepositionForMonitor();
         return 0;
     case WorkerIpc::WM_WORKER_READY:
         if (!WorkerIpc::IsWorkerAlive(g_notch->m_workerProc)) return 0;

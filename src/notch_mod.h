@@ -15,9 +15,11 @@ struct MediaSnapshot;
 class NotchMod {
 public:
     bool Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
-               const std::wstring& mediaPath, bool potatoMode, COLORREF accentColor);
+               const std::wstring& mediaPath, const std::wstring& monitorDevice,
+               bool potatoMode, COLORREF accentColor);
     void SetEnabled(bool enabled);
     void SetMedia(const std::wstring& path);
+    void SetMonitor(const std::wstring& monitorDevice);
     void SetPotatoMode(bool potato);
     void SetAccentColor(COLORREF color);
     double GetWorkerRamMB() const;
@@ -32,6 +34,7 @@ private:
 
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     void UpdateDpi();
+    void RepositionForMonitor();
     void EnsureSurface(int pxW, int pxH);
     bool LoadGif(const std::wstring& path);
     void UpdateAlbumArt(const MediaSnapshot& snap);
@@ -51,6 +54,7 @@ private:
     MediaLyricsService* m_media = nullptr;
     HWND m_hwnd = nullptr;
     bool m_enabled = true;
+    std::wstring m_monitorDevice;
     bool m_potatoMode = false;
     COLORREF m_accentColor = RGB(82, 190, 255);
     bool m_hovered = false;
