@@ -40,7 +40,7 @@ private:
     void OnClipboardUpdate();
     void CopyClipToSystem(size_t idx);
     void OnClick(float dipX, float dipY);
-    void DrawTransportIcon(float cx, float cy, int kind); // 0=prev, 1=play, 2=pause, 3=next
+    void DrawTransportIcon(float cx, float cy, int kind);
     void Render(bool force = true);
 
     HINSTANCE m_inst = nullptr;
@@ -50,12 +50,11 @@ private:
     bool m_enabled = true;
     bool m_potatoMode = false;
     bool m_hovered = false;
-    int m_tab = 0; // 0 = Music, 1 = Clipboard, 2 = GIF/Video
+    int m_tab = 0;
 
     UINT m_dpi = 96;
     float m_scale = 1.0f;
 
-    // Logical DIPs (scaled by m_scale on render)
     float m_curW = 280.0f;
     float m_curH = 36.0f;
     float m_tgtW = 280.0f;
@@ -78,6 +77,8 @@ private:
 
     std::wstring m_mediaPath;
     bool m_isVideo = false;
+    bool m_videoReady = false;
+    bool m_mfAcquired = false;
     Microsoft::WRL::ComPtr<ID3D11Device> m_d3d;
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> m_dxgi;
     Microsoft::WRL::ComPtr<IMFMediaEngine> m_engine;

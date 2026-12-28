@@ -113,29 +113,53 @@ bool WallpaperMod::EnsureHostWindow() {
     return true;
 }
 
+void WallpaperMod::ReleaseEngine() {
+    if (m_engine) {
+        m_engine->Shutdown();
+        m_engine.Reset();
+    }
+    m_dxgiMgr.Reset();
+    m_d3dDevice.Reset();
+    if (m_mfAcquired) {
+        m_mfAcquired = false;
+        ReleaseMF();
+    }
+}
+
 bool WallpaperMod::InitEngine() {
     if (m_engine) return true;
-    if (!EnsureMFStarted()) return false;
+    if (!AcquireMF()) return false;
+    m_mfAcquired = true;
 
     UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL fl{};
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
         nullptr, 0, D3D11_SDK_VERSION, m_d3dDevice.GetAddressOf(), &fl, nullptr))) {
+        ReleaseEngine();
         return false;
     }
     Microsoft::WRL::ComPtr<ID3D10Multithread> mt;
     if (SUCCEEDED(m_d3dDevice.As(&mt))) mt->SetMultithreadProtected(TRUE);
 
     UINT resetToken = 0;
-    if (FAILED(MFCreateDXGIDeviceManager(&resetToken, m_dxgiMgr.GetAddressOf()))) return false;
-    if (FAILED(m_dxgiMgr->ResetDevice(m_d3dDevice.Get(), resetToken))) return false;
+    if (FAILED(MFCreateDXGIDeviceManager(&resetToken, m_dxgiMgr.GetAddressOf())) ||
+        FAILED(m_dxgiMgr->ResetDevice(m_d3dDevice.Get(), resetToken))) {
+        ReleaseEngine();
+        return false;
+    }
 
     Microsoft::WRL::ComPtr<IMFMediaEngineClassFactory> factory;
     if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER,
-        IID_PPV_ARGS(factory.GetAddressOf())))) return false;
+        IID_PPV_ARGS(factory.GetAddressOf())))) {
+        ReleaseEngine();
+        return false;
+    }
 
     Microsoft::WRL::ComPtr<IMFAttributes> attrs;
-    if (FAILED(MFCreateAttributes(attrs.GetAddressOf(), 3))) return false;
+    if (FAILED(MFCreateAttributes(attrs.GetAddressOf(), 3))) {
+        ReleaseEngine();
+        return false;
+    }
 
     auto* notify = new MediaNotify(m_hwnd);
     attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify);
@@ -143,7 +167,10 @@ bool WallpaperMod::InitEngine() {
     attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, m_dxgiMgr.Get());
     attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, reinterpret_cast<UINT64>(m_hwnd));
 
-    if (FAILED(factory->CreateInstance(0, attrs.Get(), m_engine.GetAddressOf()))) return false;
+    if (FAILED(factory->CreateInstance(0, attrs.Get(), m_engine.GetAddressOf()))) {
+        ReleaseEngine();
+        return false;
+    }
     m_engine->SetMuted(TRUE);
     m_engine->SetLoop(TRUE);
     m_engine->SetAutoPlay(TRUE);
@@ -175,17 +202,12 @@ void WallpaperMod::Clear() {
     m_videoPath.clear();
     m_manualPause = false;
     m_autoPaused = false;
-    if (m_engine) {
-        m_engine->Shutdown();
-        m_engine.Reset();
-    }
-    m_dxgiMgr.Reset();
-    m_d3dDevice.Reset();
     if (m_hwnd) {
         KillTimer(m_hwnd, PAUSE_TIMER);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
     }
+    ReleaseEngine();
 }
 
 void WallpaperMod::ToggleManualPause() {

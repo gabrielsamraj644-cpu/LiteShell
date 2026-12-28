@@ -68,6 +68,7 @@ void ApplyAllConfig() {
 void OpenModHub() {
     HubCallbacks cb;
     cb.onConfigChanged = []() { ApplyAllConfig(); };
+    cb.onTestCursorFx = []() { g_cursor.TriggerDemo(); };
     cb.onPickWallpaper = []() {
         auto p = PickFile(g_trayHwnd, L"Video Files\0*.mp4;*.mkv;*.webm;*.mov;*.wmv\0All Files\0*.*\0");
         if (!p.empty() && g_wp.SetVideo(p)) { g_cfg.wallpaperPath = p; SaveConfig(g_cfg); }
@@ -99,7 +100,6 @@ void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(m, MF_STRING | (g_cfg.notchEnabled ? MF_CHECKED : 0), ID_NOTCH_TOGGLE, L"Dynamic Notch");
     AppendMenuW(m, MF_STRING, ID_NOTCH_MEDIA, L"Set Notch GIF / Video...");
     AppendMenuW(m, MF_STRING, ID_NOTCH_CLEAR, L"Clear Notch Media");
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_cfg.potatoMode ? MF_CHECKED : 0), ID_POTATO, L"Potato PC Mode");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_EXIT, L"Exit LiteShell");
@@ -182,7 +182,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wc.hInstance = inst;
     wc.lpszClassName = L"LiteShellTray";
     RegisterClassExW(&wc);
-    // Hidden top-level WS_POPUP (not HWND_MESSAGE) so TaskbarCreated broadcasts arrive
     g_trayHwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"LiteShell",
         WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
 
@@ -219,7 +218,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
     DestroyWindow(g_trayHwnd);
-    ShutdownMFIfStarted();
+    ForceShutdownMFIfNeeded();
     CoUninitialize();
     if (mutex) CloseHandle(mutex);
     return 0;

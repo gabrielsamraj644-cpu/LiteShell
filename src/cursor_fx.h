@@ -12,6 +12,7 @@ public:
     void SetBlurStrength(int strength);
     void SetAnimStyle(int animStyle);
     void SetPotatoMode(bool potato);
+    void TriggerDemo();
     void Shutdown();
 
 private:
@@ -27,12 +28,15 @@ private:
     static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK MouseHookProc(int nCode, WPARAM wParam, LPARAM lParam);
 
+    bool CreateRenderResources();
     void UpdateDpi();
     void WakeTimer();
+    void DrainHookSamples();
+    void PushSample(POINT pt, ULONGLONG tick);
     void OnTick();
     void EnsureCursorBitmap(HCURSOR hCur);
     void EnsureSurface(int w, int h);
-    void RenderFrame(ULONGLONG now);
+    void RenderFrame(ULONGLONG now, POINT cur);
 
     HWND m_hwnd = nullptr;
     HHOOK m_mouseHook = nullptr;
@@ -43,6 +47,14 @@ private:
     bool m_timerActive = false;
     bool m_visible = false;
     float m_scale = 1.0f;
+
+    bool m_hasLastPt = false;
+    POINT m_lastPt{};
+    ULONGLONG m_lastPtTick = 0;
+
+    bool m_demoActive = false;
+    bool m_demoRippleFired = false;
+    ULONGLONG m_demoStart = 0;
 
     std::deque<TrailSample> m_trail;
     std::deque<Ripple> m_ripples;

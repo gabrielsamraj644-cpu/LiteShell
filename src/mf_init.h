@@ -1,26 +1,50 @@
 #pragma once
 #include <windows.h>
 #include <mfapi.h>
-#include <atomic>
+#include <objbase.h>
+#include <mutex>
 
-inline std::atomic<bool>& MfStartedFlag() {
-    static std::atomic<bool> started{ false };
-    return started;
+inline std::mutex& MfLifecycleMutex() {
+    static std::mutex mtx;
+    return mtx;
 }
 
-inline bool EnsureMFStarted() {
-    auto& flag = MfStartedFlag();
-    if (flag.load(std::memory_order_acquire)) return true;
-    if (SUCCEEDED(MFStartup(MF_VERSION))) {
-        flag.store(true, std::memory_order_release);
-        return true;
+inline int& MfRefCount() {
+    static int count = 0;
+    return count;
+}
+
+inline bool AcquireMF() {
+    std::lock_guard<std::mutex> lk(MfLifecycleMutex());
+    int& count = MfRefCount();
+    if (count == 0) {
+        if (FAILED(MFStartup(MF_VERSION))) return false;
     }
-    return false;
+    ++count;
+    return true;
 }
 
-inline void ShutdownMFIfStarted() {
-    auto& flag = MfStartedFlag();
-    if (flag.exchange(false, std::memory_order_acq_rel)) {
+inline void ReleaseMF() {
+    std::lock_guard<std::mutex> lk(MfLifecycleMutex());
+    int& count = MfRefCount();
+    if (count <= 0) return;
+    --count;
+    if (count == 0) {
         MFShutdown();
+        CoFreeUnusedLibrariesEx(0, 0);
+        SetProcessWorkingSetSize(
+            GetCurrentProcess(),
+            static_cast<SIZE_T>(-1),
+            static_cast<SIZE_T>(-1));
+    }
+}
+
+inline void ForceShutdownMFIfNeeded() {
+    std::lock_guard<std::mutex> lk(MfLifecycleMutex());
+    int& count = MfRefCount();
+    if (count > 0) {
+        count = 0;
+        MFShutdown();
+        CoFreeUnusedLibrariesEx(0, 0);
     }
 }

@@ -47,7 +47,9 @@ public:
         return r;
     }
     STDMETHODIMP EventNotify(DWORD ev, DWORD_PTR, DWORD) override {
-        if (ev == MF_MEDIA_ENGINE_EVENT_CANPLAY) PostMessageW(m_target, WM_APP_NOTCH_PLAY, 0, 0);
+        if (ev == MF_MEDIA_ENGINE_EVENT_CANPLAY || ev == MF_MEDIA_ENGINE_EVENT_PLAYING) {
+            PostMessageW(m_target, WM_APP_NOTCH_PLAY, ev, 0);
+        }
         return S_OK;
     }
 private:
@@ -192,10 +194,15 @@ void NotchMod::ReleaseVideoEngine() {
         KillTimer(m_hwnd, TIMER_VID_RELEASE);
         m_vidReleaseTimer = false;
     }
+    m_videoReady = false;
     if (m_engine) { m_engine->Shutdown(); m_engine.Reset(); }
     m_dxgi.Reset();
     m_d3d.Reset();
     if (m_videoHwnd) { DestroyWindow(m_videoHwnd); m_videoHwnd = nullptr; }
+    if (m_mfAcquired) {
+        m_mfAcquired = false;
+        ReleaseMF();
+    }
 }
 
 void NotchMod::ClearMedia() {
@@ -219,7 +226,6 @@ void NotchMod::SetMedia(const std::wstring& path) {
     if (EndsWithNoCase(path, L".gif")) {
         LoadGif(path);
     } else {
-        // Lazy-load IMFMediaEngine only when the user actually opens the GIF/Video tab
         m_isVideo = true;
     }
     Render(true);
@@ -291,7 +297,6 @@ bool NotchMod::LoadGif(const std::wstring& path) {
         std::vector<BYTE> patch(static_cast<size_t>(fw) * fh * 4);
         if (FAILED(conv->CopyPixels(nullptr, fw * 4, static_cast<UINT>(patch.size()), patch.data()))) continue;
 
-        // Premultiplied alpha-over blend patch onto shared canvas
         for (UINT y = 0; y < fh && (fy + y) < canvasH; ++y) {
             for (UINT x = 0; x < fw && (fx + x) < canvasW; ++x) {
                 const size_t si = (static_cast<size_t>(y) * fw + x) * 4;
@@ -334,7 +339,9 @@ bool NotchMod::LoadGif(const std::wstring& path) {
 bool NotchMod::EnsureVideoEngine() {
     if (m_engine) return true;
     if (!m_isVideo || m_mediaPath.empty()) return false;
-    if (!EnsureMFStarted()) return false;
+    if (!AcquireMF()) return false;
+    m_mfAcquired = true;
+    m_videoReady = false;
 
     int vw = static_cast<int>(std::lround(VID_DIP_W * m_scale));
     int vh = static_cast<int>(std::lround(VID_DIP_H * m_scale));
@@ -346,11 +353,13 @@ bool NotchMod::EnsureVideoEngine() {
     wc.lpszClassName = L"LiteShellNotchVid";
     RegisterClassExW(&wc);
 
-    // WS_EX_TRANSPARENT lets hover stay on m_hwnd underneath so the notch never collapses
     m_videoHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         wc.lpszClassName, L"", WS_POPUP, 0, 0, vw, vh, m_hwnd, nullptr, m_inst, nullptr);
-    if (!m_videoHwnd) return false;
+    if (!m_videoHwnd) {
+        ReleaseVideoEngine();
+        return false;
+    }
     SetWindowRgn(m_videoHwnd, CreateRoundRectRgn(0, 0, vw, vh, vr, vr), TRUE);
 
     UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -378,7 +387,10 @@ bool NotchMod::EnsureVideoEngine() {
     }
 
     Microsoft::WRL::ComPtr<IMFAttributes> attrs;
-    MFCreateAttributes(attrs.GetAddressOf(), 3);
+    if (FAILED(MFCreateAttributes(attrs.GetAddressOf(), 3))) {
+        ReleaseVideoEngine();
+        return false;
+    }
     auto* n = new NotchMediaNotify(m_hwnd);
     attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, n);
     n->Release();
@@ -434,7 +446,6 @@ void NotchMod::UpdateVideoWindow() {
     } else if (m_engine) {
         if (m_videoHwnd) ShowWindow(m_videoHwnd, SW_HIDE);
         m_engine->Pause();
-        // Release ~100 MB MF engine + threads after 4s idle
         if (!m_vidReleaseTimer && m_hwnd) {
             m_vidReleaseTimer = true;
             SetTimer(m_hwnd, TIMER_VID_RELEASE, 4000, nullptr);
@@ -518,15 +529,15 @@ void NotchMod::DrawTransportIcon(float cx, float cy, int kind) {
         if (SUCCEEDED(sink->Close())) m_rt->FillGeometry(geo.Get(), m_fgBrush.Get());
     };
 
-    if (kind == 0) { // Prev
+    if (kind == 0) {
         m_rt->FillRectangle(D2D1::RectF(cx - 7.0f, cy - 6.5f, cx - 4.5f, cy + 6.5f), m_fgBrush.Get());
         drawTri(cx + 6.5f, cy - 6.5f, cx + 6.5f, cy + 6.5f, cx - 3.5f, cy);
-    } else if (kind == 1) { // Play
+    } else if (kind == 1) {
         drawTri(cx - 5.0f, cy - 7.5f, cx - 5.0f, cy + 7.5f, cx + 7.5f, cy);
-    } else if (kind == 2) { // Pause
+    } else if (kind == 2) {
         m_rt->FillRectangle(D2D1::RectF(cx - 5.5f, cy - 7.0f, cx - 1.5f, cy + 7.0f), m_fgBrush.Get());
         m_rt->FillRectangle(D2D1::RectF(cx + 1.5f, cy - 7.0f, cx + 5.5f, cy + 7.0f), m_fgBrush.Get());
-    } else { // Next
+    } else {
         drawTri(cx - 6.5f, cy - 6.5f, cx - 6.5f, cy + 6.5f, cx + 3.5f, cy);
         m_rt->FillRectangle(D2D1::RectF(cx + 4.5f, cy - 6.5f, cx + 7.0f, cy + 6.5f), m_fgBrush.Get());
     }
@@ -637,9 +648,16 @@ void NotchMod::Render(bool force) {
                     m_rt->DrawBitmap(m_gifBmp.Get(), D2D1::RectF(ox, 50.0f, ox + dw, 50.0f + dh));
                 }
             } else if (m_isVideo) {
-                const wchar_t* msg = L"Loading clip...";
-                m_rt->DrawTextW(msg, static_cast<UINT32>(wcslen(msg)), m_fontSmall.Get(),
-                    D2D1::RectF(18.0f, 78.0f, m_curW - 18.0f, 100.0f), m_dimBrush.Get());
+                float ox = (m_curW - VID_DIP_W) * 0.5f;
+                D2D1_RECT_F frameRect = D2D1::RectF(ox, 50.0f, ox + VID_DIP_W, 50.0f + VID_DIP_H);
+                m_rt->FillRoundedRectangle(D2D1::RoundedRect(frameRect, 8.0f, 8.0f), m_bgBrush.Get());
+                if (!m_videoReady && m_fontSmall) {
+                    const wchar_t* msg = L"Loading clip...";
+                    m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    m_rt->DrawTextW(msg, static_cast<UINT32>(wcslen(msg)), m_fontSmall.Get(),
+                        D2D1::RectF(ox, 85.0f, ox + VID_DIP_W, 108.0f), m_dimBrush.Get());
+                    m_fontSmall->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                }
             } else {
                 const wchar_t* hint = L"Open Mod Hub or tray menu -> Set Notch GIF/Video";
                 m_rt->DrawTextW(hint, static_cast<UINT32>(wcslen(hint)), m_fontSmall.Get(),
@@ -727,7 +745,11 @@ LRESULT CALLBACK NotchMod::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_notch->Render(true);
         return 0;
     case WM_APP_NOTCH_PLAY:
+        if (wp == MF_MEDIA_ENGINE_EVENT_CANPLAY || wp == MF_MEDIA_ENGINE_EVENT_PLAYING) {
+            g_notch->m_videoReady = true;
+        }
         g_notch->UpdateVideoWindow();
+        g_notch->Render(true);
         return 0;
     case WM_TIMER:
         if (wp == TIMER_ANIM) {

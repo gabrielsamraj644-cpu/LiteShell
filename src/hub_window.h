@@ -5,6 +5,7 @@
 
 struct HubCallbacks {
     std::function<void()> onConfigChanged;
+    std::function<void()> onTestCursorFx;
     std::function<void()> onPickWallpaper;
     std::function<void()> onTogglePauseWallpaper;
     std::function<void()> onClearWallpaper;

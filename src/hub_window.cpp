@@ -18,6 +18,7 @@ enum HubId {
     IDC_CURSOR,
     IDC_BLUR,
     IDC_ANIM,
+    IDC_CURSOR_TEST,
     IDC_NOTCH,
     IDC_POTATO,
     IDC_AUTOSTART,
@@ -28,8 +29,9 @@ enum HubId {
     IDC_NM_CLEAR
 };
 
-constexpr COLORREF BG_COLOR = RGB(20, 22, 28);
-constexpr COLORREF FG_COLOR = RGB(236, 240, 246);
+constexpr COLORREF BG_COLOR  = RGB(20, 22, 28);
+constexpr COLORREF FG_COLOR  = RGB(236, 240, 246);
+constexpr COLORREF DIM_COLOR = RGB(165, 174, 190);
 } // namespace
 
 bool HubWindow::IsAutoStartEnabled() const {
@@ -97,7 +99,7 @@ void HubWindow::Show(HINSTANCE inst, AppConfig* cfg, HubCallbacks cb) {
     m_hwnd = CreateWindowExW(
         0, wc.lpszClassName, L"LiteShell Mod Hub",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, S(510), S(500),
+        CW_USEDEFAULT, CW_USEDEFAULT, S(510), S(515),
         nullptr, nullptr, inst, nullptr);
     if (!m_hwnd) return;
 
@@ -138,20 +140,21 @@ void HubWindow::CreateControls() {
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Off"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Click Ripples"));
     SendMessageW(m_cmbAnim, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Halo + Ripples"));
+    addCtrl(L"BUTTON", L"Test FX", BS_PUSHBUTTON, 384, 158, 86, 26, IDC_CURSOR_TEST, m_font);
 
-    addCtrl(L"STATIC", L"4K Live Wallpaper (Hardware Decoded):", 0, 22, 202, 280, 20, 0, m_font);
-    m_lblWpFile = addCtrl(L"STATIC", L"None", SS_RIGHT, 304, 202, 166, 20, 0, m_font);
+    addCtrl(L"STATIC", L"4K Live Wallpaper (Hardware Decoded):", 0, 22, 202, 448, 20, 0, m_font);
     addCtrl(L"BUTTON", L"Pick 4K Video...", BS_PUSHBUTTON, 22, 226, 140, 30, IDC_WP_PICK, m_font);
     addCtrl(L"BUTTON", L"Pause / Resume", BS_PUSHBUTTON, 170, 226, 130, 30, IDC_WP_PAUSE, m_font);
     addCtrl(L"BUTTON", L"Clear", BS_PUSHBUTTON, 308, 226, 85, 30, IDC_WP_CLEAR, m_font);
+    m_lblWpFile = addCtrl(L"STATIC", L"Wallpaper: None", SS_LEFT | SS_ENDELLIPSIS, 22, 260, 448, 20, 0, m_font);
 
-    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Lyrics + Music + Clipboard + Media)", BS_AUTOCHECKBOX, 22, 274, 445, 24, IDC_NOTCH, m_font);
-    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 22, 304, 185, 30, IDC_NM_PICK, m_font);
-    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 215, 304, 145, 30, IDC_NM_CLEAR, m_font);
-    m_lblNmFile = addCtrl(L"STATIC", L"None", SS_LEFT, 22, 340, 440, 20, 0, m_font);
+    m_chkNotch = addCtrl(L"BUTTON", L"Dynamic Notch (Lyrics + Music + Clipboard + Media)", BS_AUTOCHECKBOX, 22, 290, 448, 24, IDC_NOTCH, m_font);
+    addCtrl(L"BUTTON", L"Set Notch GIF / Video...", BS_PUSHBUTTON, 22, 320, 185, 30, IDC_NM_PICK, m_font);
+    addCtrl(L"BUTTON", L"Clear Notch Media", BS_PUSHBUTTON, 215, 320, 145, 30, IDC_NM_CLEAR, m_font);
+    m_lblNmFile = addCtrl(L"STATIC", L"Notch media: None", SS_LEFT | SS_ENDELLIPSIS, 22, 354, 448, 20, 0, m_font);
 
-    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 22, 376, 445, 24, IDC_POTATO, m_font);
-    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 22, 408, 445, 24, IDC_AUTOSTART, m_font);
+    m_chkPotato    = addCtrl(L"BUTTON", L"Potato PC Mode (30 FPS Cap + Battery Saver Auto-Pause)", BS_AUTOCHECKBOX, 22, 386, 448, 24, IDC_POTATO, m_font);
+    m_chkAutoStart = addCtrl(L"BUTTON", L"Start LiteShell automatically with Windows", BS_AUTOCHECKBOX, 22, 418, 448, 24, IDC_AUTOSTART, m_font);
 
     SetWindowTheme(m_chkTaskbar, L"", L"");
     SetWindowTheme(m_chkCursor, L"", L"");
@@ -163,7 +166,8 @@ void HubWindow::CreateControls() {
 void HubWindow::UpdateMediaLabels() {
     if (!m_cfg) return;
     if (m_lblWpFile) {
-        std::wstring wp = m_cfg->wallpaperPath.empty() ? L"None" : PathFindFileNameW(m_cfg->wallpaperPath.c_str());
+        std::wstring wp = m_cfg->wallpaperPath.empty() ? L"Wallpaper: None"
+            : (L"Wallpaper: " + std::wstring(PathFindFileNameW(m_cfg->wallpaperPath.c_str())));
         SetWindowTextW(m_lblWpFile, wp.c_str());
     }
     if (m_lblNmFile) {
@@ -215,7 +219,9 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         HDC dc = reinterpret_cast<HDC>(wp);
-        SetTextColor(dc, FG_COLOR);
+        HWND ctrl = reinterpret_cast<HWND>(lp);
+        bool isDim = (ctrl == g_hub->m_lblWpFile || ctrl == g_hub->m_lblNmFile);
+        SetTextColor(dc, isDim ? DIM_COLOR : FG_COLOR);
         SetBkColor(dc, BG_COLOR);
         return reinterpret_cast<LRESULT>(g_hub->m_bgBrush);
     }
@@ -240,6 +246,8 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (id == IDC_ANIM && code == CBN_SELCHANGE) {
             int sel = static_cast<int>(SendMessageW(g_hub->m_cmbAnim, CB_GETCURSEL, 0, 0));
             if (sel >= 0 && sel <= 2) { g_hub->m_cfg->cursorAnim = sel; changed = true; }
+        } else if (id == IDC_CURSOR_TEST && code == BN_CLICKED && g_hub->m_cb.onTestCursorFx) {
+            g_hub->m_cb.onTestCursorFx();
         } else if (id == IDC_NOTCH && code == BN_CLICKED) {
             g_hub->m_cfg->notchEnabled = SendMessageW(g_hub->m_chkNotch, BM_GETCHECK, 0, 0) == BST_CHECKED;
             changed = true;
