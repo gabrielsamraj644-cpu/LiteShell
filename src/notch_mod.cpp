@@ -75,11 +75,11 @@ void NotchMod::UpdateDpi() {
 
 void NotchMod::RepositionForMonitor() {
     if (!m_hwnd) return;
-    RECT monRc = ResolveMonitorRect(m_monitorDevice);
-    int monW = monRc.right - monRc.left;
+    m_monitorRect = ResolveMonitorRect(m_monitorDevice);
+    int monW = m_monitorRect.right - m_monitorRect.left;
     int pxW = std::max(128, static_cast<int>(std::lround(m_curW * m_scale)));
-    int dstX = monRc.left + (monW - pxW) / 2;
-    int dstY = monRc.top + static_cast<int>(std::lround(6.0f * m_scale));
+    int dstX = m_monitorRect.left + (monW - pxW) / 2;
+    int dstY = m_monitorRect.top + static_cast<int>(std::lround(6.0f * m_scale));
     SetWindowPos(m_hwnd, HWND_TOPMOST, dstX, dstY, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     UpdateDpi();
     UpdateVideoWindow();
@@ -149,11 +149,11 @@ bool NotchMod::Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
     RegisterClassExW(&wc);
 
     float initScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
-    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    m_monitorRect = ResolveMonitorRect(m_monitorDevice);
     int initW = static_cast<int>(m_curW * initScale);
     int initH = static_cast<int>(m_curH * initScale);
-    int initX = monRc.left + ((monRc.right - monRc.left) - initW) / 2;
-    int initY = monRc.top + static_cast<int>(6.0f * initScale);
+    int initX = m_monitorRect.left + ((m_monitorRect.right - m_monitorRect.left) - initW) / 2;
+    int initY = m_monitorRect.top + static_cast<int>(6.0f * initScale);
 
     m_hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -164,8 +164,9 @@ bool NotchMod::Start(HINSTANCE inst, MediaLyricsService* media, bool enabled,
     UpdateDpi();
     AddClipboardFormatListener(m_hwnd);
     if (!mediaPath.empty()) SetMedia(mediaPath);
-    SetTimer(m_hwnd, TIMER_POLL, 350, nullptr);
+    m_pollIntervalMs = 2000;
     if (m_enabled) {
+        SetTimer(m_hwnd, TIMER_POLL, m_pollIntervalMs, nullptr);
         ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
         Render(true);
     }
@@ -176,9 +177,11 @@ void NotchMod::SetEnabled(bool enabled) {
     m_enabled = enabled;
     if (!m_hwnd) return;
     if (enabled) {
+        SetTimer(m_hwnd, TIMER_POLL, m_pollIntervalMs, nullptr);
         ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
         Render(true);
     } else {
+        KillTimer(m_hwnd, TIMER_POLL);
         ShowWindow(m_hwnd, SW_HIDE);
         ReleaseVideoWorker();
     }
@@ -264,7 +267,7 @@ void NotchMod::UpdateAlbumArt(const MediaSnapshot& snap) {
 }
 
 void NotchMod::ComputeVideoRect(int& vx, int& vy, int& vw, int& vh, int& vr) const {
-    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    const RECT& monRc = m_monitorRect;
     int monW = monRc.right - monRc.left;
     int pxW = static_cast<int>(std::lround(m_curW * m_scale));
     int nx = monRc.left + (monW - pxW) / 2;
@@ -577,6 +580,12 @@ void NotchMod::Render(bool force) {
     if (!m_enabled || !m_hwnd) return;
     MediaSnapshot snap = m_media ? m_media->GetSnapshot() : MediaSnapshot{};
 
+    UINT wantPoll = (snap.hasSession && snap.isPlaying) ? 350u : 2000u;
+    if (wantPoll != m_pollIntervalMs && m_hwnd) {
+        m_pollIntervalMs = wantPoll;
+        SetTimer(m_hwnd, TIMER_POLL, m_pollIntervalMs, nullptr);
+    }
+
     std::wstring sig = snap.title + L"|" + snap.currentLyric + L"|" + snap.nextLyric;
     int progBucket = static_cast<int>(snap.progress * 100.0);
     if (!force && !m_animTimer && sig == m_lastRenderedText &&
@@ -593,7 +602,7 @@ void NotchMod::Render(bool force) {
 
     int pxW = std::clamp(static_cast<int>(std::lround(m_curW * m_scale)), 128, m_surfW);
     int pxH = std::clamp(static_cast<int>(std::lround(m_curH * m_scale)), 28, m_surfH);
-    RECT monRc = ResolveMonitorRect(m_monitorDevice);
+    const RECT& monRc = m_monitorRect;
     int monW = monRc.right - monRc.left;
     int dstX = monRc.left + (monW - pxW) / 2;
     int dstY = monRc.top + static_cast<int>(std::lround(6.0f * m_scale));

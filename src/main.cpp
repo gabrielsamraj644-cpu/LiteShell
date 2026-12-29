@@ -578,7 +578,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = g_trayIcon ? g_trayIcon : LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, L"LiteShell v2.1 (Click for Mod Hub)");
+    wcscpy_s(g_nid.szTip, L"LiteShell v2.1.1 (Click for Mod Hub)");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
     g_taskbar.Start(g_cfg.clearTaskbar, g_cfg.taskbarStyle);

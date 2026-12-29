@@ -55,6 +55,8 @@ private:
     HWND m_hwnd = nullptr;
     bool m_enabled = true;
     std::wstring m_monitorDevice;
+    RECT m_monitorRect{};
+    UINT m_pollIntervalMs = 2000;
     bool m_potatoMode = false;
     COLORREF m_accentColor = RGB(82, 190, 255);
     bool m_hovered = false;

@@ -5,6 +5,7 @@
 
 namespace {
 constexpr UINT_PTR TIMER_KEEPALIVE = 1;
+constexpr UINT KEEPALIVE_MS = 3000;
 constexpr DWORD DWM_ATTR_BORDER_COLOR = 34;
 constexpr DWORD DWM_COLOR_NONE_VAL    = 0xFFFFFFFE;
 constexpr DWORD DWM_COLOR_DEFAULT_VAL = 0xFFFFFFFF;
@@ -54,8 +55,8 @@ bool TaskbarMod::Start(bool enabled, int style) {
 
     m_timerHwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0,
         HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
-    if (m_timerHwnd) {
-        SetTimer(m_timerHwnd, TIMER_KEEPALIVE, 1500, nullptr);
+    if (m_timerHwnd && m_enabled) {
+        SetTimer(m_timerHwnd, TIMER_KEEPALIVE, KEEPALIVE_MS, nullptr);
     }
 
     ApplyNow();
@@ -65,6 +66,10 @@ bool TaskbarMod::Start(bool enabled, int style) {
 void TaskbarMod::SetEnabled(bool enabled) {
     if (m_enabled == enabled) return;
     m_enabled = enabled;
+    if (m_timerHwnd) {
+        if (m_enabled) SetTimer(m_timerHwnd, TIMER_KEEPALIVE, KEEPALIVE_MS, nullptr);
+        else KillTimer(m_timerHwnd, TIMER_KEEPALIVE);
+    }
     ApplyNow();
 }
 
@@ -119,7 +124,13 @@ BOOL CALLBACK TaskbarMod::EnumTaskbarProc(HWND hwnd, LPARAM lp) {
 }
 
 void TaskbarMod::ApplyNow() {
-    EnumWindows(EnumTaskbarProc, reinterpret_cast<LPARAM>(this));
+    if (HWND primary = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+        ApplyToWindow(primary, m_enabled);
+    }
+    HWND sec = nullptr;
+    while ((sec = FindWindowExW(nullptr, sec, L"Shell_SecondaryTrayWnd", nullptr)) != nullptr) {
+        ApplyToWindow(sec, m_enabled);
+    }
 }
 
 void TaskbarMod::Shutdown() {

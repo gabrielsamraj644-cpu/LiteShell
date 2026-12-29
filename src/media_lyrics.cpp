@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cwctype>
+#include <memory>
 
 namespace {
 using namespace winrt::Windows::Media::Control;
@@ -190,7 +191,7 @@ std::vector<MediaLyricsService::LyricLine> MediaLyricsService::FetchSyncedLyrics
         path += L"&artist_name=" + UrlEncodeUtf8(artist);
     }
 
-    HINTERNET hSess = WinHttpOpen(L"LiteShell/2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    HINTERNET hSess = WinHttpOpen(L"LiteShell/2.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSess) return lines;
     WinHttpSetTimeouts(hSess, 3000, 3000, 3000, 3000);
@@ -261,21 +262,96 @@ std::vector<MediaLyricsService::LyricLine> MediaLyricsService::FetchSyncedLyrics
 void MediaLyricsService::WorkerLoop() {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
+    struct EventBridge {
+        std::mutex mtx;
+        MediaLyricsService* owner = nullptr;
+        std::atomic<bool> propsDirty{ true };
+        std::atomic<bool> eventFired{ false };
+    };
+
+    auto bridge = std::make_shared<EventBridge>();
+    bridge->owner = this;
+
+    auto signalWake = [bridge](bool markProps) {
+        if (markProps) bridge->propsDirty.store(true, std::memory_order_release);
+        bridge->eventFired.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(bridge->mtx);
+        if (bridge->owner) bridge->owner->m_cv.notify_all();
+    };
+
     GlobalSystemMediaTransportControlsSessionManager mgr{ nullptr };
+    winrt::event_token tokMgr{};
+    bool hasMgrToken = false;
+
+    GlobalSystemMediaTransportControlsSession subscribedSession{ nullptr };
+    winrt::event_token tokPb{}, tokProps{}, tokTl{};
+    bool hasSessionTokens = false;
+
+    auto detachSession = [&]() {
+        if (subscribedSession && hasSessionTokens) {
+            try {
+                subscribedSession.PlaybackInfoChanged(tokPb);
+                subscribedSession.MediaPropertiesChanged(tokProps);
+                subscribedSession.TimelinePropertiesChanged(tokTl);
+            } catch (...) {}
+        }
+        subscribedSession = nullptr;
+        hasSessionTokens = false;
+    };
+
+    auto detachMgr = [&]() {
+        detachSession();
+        if (mgr && hasMgrToken) {
+            try { mgr.CurrentSessionChanged(tokMgr); } catch (...) {}
+        }
+        mgr = nullptr;
+        hasMgrToken = false;
+    };
+
     std::wstring lastTrackKey;
+    std::wstring cachedTitle;
+    std::wstring cachedArtist;
     std::vector<LyricLine> cachedLyrics;
     std::vector<uint8_t> cachedArt;
     uint64_t artVersion = 0;
 
     while (!m_stop) {
+        bool hasActiveSession = false;
+        bool isPlayingNow = false;
+
         try {
             if (!mgr) {
                 mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+                if (mgr) {
+                    tokMgr = mgr.CurrentSessionChanged([signalWake](auto const&, auto const&) {
+                        signalWake(true);
+                    });
+                    hasMgrToken = true;
+                }
             }
 
             GlobalSystemMediaTransportControlsSession session = mgr ? mgr.GetCurrentSession() : nullptr;
 
+            if (session != subscribedSession) {
+                detachSession();
+                subscribedSession = session;
+                if (subscribedSession) {
+                    tokPb = subscribedSession.PlaybackInfoChanged([signalWake](auto const&, auto const&) {
+                        signalWake(false);
+                    });
+                    tokProps = subscribedSession.MediaPropertiesChanged([signalWake](auto const&, auto const&) {
+                        signalWake(true);
+                    });
+                    tokTl = subscribedSession.TimelinePropertiesChanged([signalWake](auto const&, auto const&) {
+                        signalWake(false);
+                    });
+                    hasSessionTokens = true;
+                    bridge->propsDirty.store(true, std::memory_order_release);
+                }
+            }
+
             if (session) {
+                hasActiveSession = true;
                 if (m_cmdPlayPause.exchange(false)) session.TryTogglePlayPauseAsync().get();
                 if (m_cmdNext.exchange(false))      session.TrySkipNextAsync().get();
                 if (m_cmdPrev.exchange(false))      session.TrySkipPreviousAsync().get();
@@ -285,50 +361,57 @@ void MediaLyricsService::WorkerLoop() {
                 m_cmdPrev = false;
             }
 
-            MediaSnapshot nextSnap;
             if (session) {
+                MediaSnapshot nextSnap;
                 nextSnap.hasSession = true;
                 auto pb = session.GetPlaybackInfo();
                 nextSnap.isPlaying = (pb.PlaybackStatus() == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                isPlayingNow = nextSnap.isPlaying;
 
-                auto props = session.TryGetMediaPropertiesAsync().get();
-                if (props) {
-                    nextSnap.title  = props.Title().c_str();
-                    nextSnap.artist = props.Artist().c_str();
-                }
+                bool needProps = bridge->propsDirty.exchange(false, std::memory_order_acq_rel) || cachedTitle.empty();
+                if (needProps) {
+                    auto props = session.TryGetMediaPropertiesAsync().get();
+                    if (props) {
+                        cachedTitle  = props.Title().c_str();
+                        cachedArtist = props.Artist().c_str();
+                    }
 
-                std::wstring key = nextSnap.title + L"|" + nextSnap.artist;
-                if (key != lastTrackKey) {
-                    lastTrackKey = key;
-                    cachedArt.clear();
-                    cachedLyrics.clear();
+                    std::wstring key = cachedTitle + L"|" + cachedArtist;
+                    if (key != lastTrackKey) {
+                        lastTrackKey = key;
+                        cachedArt.clear();
+                        cachedLyrics.clear();
 
-                    if (props && props.Thumbnail()) {
-                        try {
-                            auto stream = props.Thumbnail().OpenReadAsync().get();
-                            uint64_t sz64 = stream.Size();
-                            if (sz64 > 0 && sz64 <= 4ULL * 1024ULL * 1024ULL) {
-                                uint32_t sz = static_cast<uint32_t>(sz64);
-                                DataReader reader(stream.GetInputStreamAt(0));
-                                uint32_t loaded = reader.LoadAsync(sz).get();
-                                if (loaded > 0) {
-                                    cachedArt.resize(loaded);
-                                    reader.ReadBytes(winrt::array_view<uint8_t>(
-                                        cachedArt.data(), cachedArt.data() + cachedArt.size()));
+                        if (props && props.Thumbnail()) {
+                            try {
+                                auto stream = props.Thumbnail().OpenReadAsync().get();
+                                uint64_t sz64 = stream.Size();
+                                if (sz64 > 0 && sz64 <= 4ULL * 1024ULL * 1024ULL) {
+                                    uint32_t sz = static_cast<uint32_t>(sz64);
+                                    DataReader reader(stream.GetInputStreamAt(0));
+                                    uint32_t loaded = reader.LoadAsync(sz).get();
+                                    if (loaded > 0) {
+                                        cachedArt.resize(loaded);
+                                        reader.ReadBytes(winrt::array_view<uint8_t>(
+                                            cachedArt.data(), cachedArt.data() + cachedArt.size()));
+                                    }
+                                    reader.Close();
                                 }
-                                reader.Close();
+                                stream.Close();
+                            } catch (...) {
+                                cachedArt.clear();
                             }
-                            stream.Close();
-                        } catch (...) {
-                            cachedArt.clear();
+                        }
+                        ++artVersion;
+
+                        if (!cachedTitle.empty() && !m_stop) {
+                            cachedLyrics = FetchSyncedLyrics(cachedTitle, cachedArtist);
                         }
                     }
-                    ++artVersion;
-
-                    if (!nextSnap.title.empty() && !m_stop) {
-                        cachedLyrics = FetchSyncedLyrics(nextSnap.title, nextSnap.artist);
-                    }
                 }
+
+                nextSnap.title  = cachedTitle;
+                nextSnap.artist = cachedArtist;
 
                 auto tl = session.GetTimelineProperties();
                 double startSec = std::chrono::duration<double>(tl.StartTime()).count();
@@ -361,29 +444,42 @@ void MediaLyricsService::WorkerLoop() {
 
                 nextSnap.artVersion = artVersion;
                 nextSnap.artBytes = cachedArt;
+
+                std::lock_guard<std::mutex> lock(m_mtx);
+                m_snap = std::move(nextSnap);
             } else if (!lastTrackKey.empty()) {
                 lastTrackKey.clear();
+                cachedTitle.clear();
+                cachedArtist.clear();
                 cachedLyrics.clear();
                 cachedArt.clear();
                 ++artVersion;
-                nextSnap.artVersion = artVersion;
-            } else {
-                nextSnap.artVersion = artVersion;
-            }
 
-            {
+                MediaSnapshot emptySnap;
+                emptySnap.artVersion = artVersion;
                 std::lock_guard<std::mutex> lock(m_mtx);
-                m_snap = std::move(nextSnap);
+                m_snap = std::move(emptySnap);
             }
         } catch (...) {
-            mgr = nullptr;
+            detachMgr();
         }
 
+        const auto waitMs = !hasActiveSession
+            ? std::chrono::milliseconds(30000)
+            : (isPlayingNow ? std::chrono::milliseconds(500) : std::chrono::milliseconds(15000));
+
         std::unique_lock<std::mutex> cvLock(m_cvMtx);
-        m_cv.wait_for(cvLock, std::chrono::milliseconds(500), [this]() {
-            return m_stop.load() || m_cmdPlayPause.load() || m_cmdNext.load() || m_cmdPrev.load();
+        m_cv.wait_for(cvLock, waitMs, [&]() {
+            return m_stop.load() || m_cmdPlayPause.load() || m_cmdNext.load() ||
+                   m_cmdPrev.load() || bridge->eventFired.load(std::memory_order_acquire);
         });
+        bridge->eventFired.store(false, std::memory_order_release);
     }
 
+    detachMgr();
+    {
+        std::lock_guard<std::mutex> lk(bridge->mtx);
+        bridge->owner = nullptr;
+    }
     winrt::uninit_apartment();
 }

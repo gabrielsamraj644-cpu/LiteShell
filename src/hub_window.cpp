@@ -188,7 +188,7 @@ void HubWindow::CreateControls() {
     };
 
     // Header
-    addCtrl(L"STATIC", L"LiteShell Mods v2.1", 0, 18, 12, 220, 24, 0, m_titleFont);
+    addCtrl(L"STATIC", L"LiteShell Mods v2.1.1", 0, 18, 12, 220, 24, 0, m_titleFont);
     m_lblRam = addCtrl(L"STATIC", L"RAM: -- MB", SS_RIGHT, 244, 15, 242, 20, 0, m_font);
 
     // Preset Profiles bar
@@ -516,6 +516,7 @@ LRESULT CALLBACK HubWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(hwnd, RAM_TIMER);
         DestroyWindow(hwnd);
         g_hub->m_hwnd = nullptr;
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
         return 0;
     default:
         return DefWindowProcW(hwnd, msg, wp, lp);
